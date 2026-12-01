@@ -117,8 +117,12 @@ static bool init_mf_h264_encoder(int width, int height, int fps, int bitrate_kbp
         return false;
     }
 
+    // Explicit IID_ICodecAPI ({901DB4C7-31CE-41A2-85DC-8FA0BF41B8DA}) for MinGW compatibility.
+    static const GUID kIID_ICodecAPI = {
+        0x901db4c7, 0x31ce, 0x41a2, {0x85, 0xdc, 0x8f, 0xa0, 0xbf, 0x41, 0xb8, 0xda}
+    };
     ICodecAPI *codec_api = nullptr;
-    if (SUCCEEDED(mft->QueryInterface(IID_PPV_ARGS(&codec_api)))) {
+    if (SUCCEEDED(mft->QueryInterface(kIID_ICodecAPI, (void **)&codec_api))) {
         VARIANT v;
         VariantInit(&v);
         v.vt = VT_BOOL;
