@@ -1,0 +1,130 @@
+name: Build & Release PaneHop (Windows & macOS)
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: write
+
+jobs:
+  test-and-typecheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Run Go unit & WebRTC integration tests
+        run: go test -v -race ./internal/protocol ./internal/config ./internal/ice ./internal/signaling ./internal/agent
+
+      - name: Build frontend
+        working-directory: frontend
+        run: pnpm install && pnpm run build
+
+      - name: Typecheck Cloudflare Worker signaling
+        working-directory: signaling/cf-worker
+        run: pnpm install && pnpm run typecheck
+
+  build-windows:
+    needs: test-and-typecheck
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install Wails CLI
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@latest
+
+      - name: Build frontend
+        working-directory: frontend
+        run: pnpm install && pnpm run build
+
+      - name: Build Windows Desktop App & NSIS Installer
+        run: wails build -s -platform windows/amd64 -nsis
+
+      - name: Build Windows Headless CLI Agent
+        run: go build -o build/bin/panehop-agent-windows-amd64.exe ./cmd/panehop-agent
+
+      - name: Normalize Windows release filenames
+        shell: pwsh
+        run: |
+          if (Test-Path build/bin/PaneHop.exe) {
+            Copy-Item build/bin/PaneHop.exe build/bin/PaneHop-windows-amd64-portable.exe
+          }
+          Get-ChildItem build/bin
+
+      - name: Upload Windows Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: panehop-windows-amd64
+          path: |
+            build/bin/*installer*.exe
+            build/bin/PaneHop-windows-amd64-portable.exe
+            build/bin/panehop-agent-windows-amd64.exe
+
+      - name: Attach Windows installers to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            build/bin/*installer*.exe
+            build/bin/PaneHop-windows-amd64-portable.exe
+            build/bin/panehop-agent-windows-amd64.exe
+
+  build-macos:
+    needs: test-and-typecheck
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install Wails CLI
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@latest
+
+      - name: Build frontend
+        working-directory: frontend
+        run: pnpm install && pnpm run build
+
+      - name: Build macOS Desktop App (Universal)
+        run: wails build -s -platform darwin/universal
+
+      - name: Package macOS DMG
+        run: hdiutil create -volname "PaneHop" -srcfolder build/bin/PaneHop.app -ov -format UDZO build/bin/PaneHop-macos-universal.dmg
+
+      - name: Upload macOS Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: panehop-macos-universal
+          path: build/bin/PaneHop-macos-universal.dmg
+
+      - name: Attach macOS DMG to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: build/bin/PaneHop-macos-universal.dmg

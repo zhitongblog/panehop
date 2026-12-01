@@ -1,0 +1,24 @@
+name = "panehop-signal"
+main = "src/index.ts"
+compatibility_date = "2025-05-01"
+
+routes = [
+  { pattern = "panehop.doaipm.com", custom_domain = true }
+]
+
+[assets]
+directory = "../../frontend/dist"
+binding = "ASSETS"
+
+[durable_objects]
+bindings = [
+  { name = "ROOMS", class_name = "PaneHopRoomHub" }
+]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["PaneHopRoomHub"]
+
+# Optional: configure free 1,000 GB/month Cloudflare Realtime TURN via:
+#   npx wrangler secret put CF_TURN_KEY_ID
+#   npx wrangler secret put CF_TURN_API_TOKEN

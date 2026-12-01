@@ -1,0 +1,245 @@
+package agent
+
+import (
+	"encoding/json"
+	"log"
+	"sync"
+
+	"github.com/panehop/panehop/internal/input"
+	"github.com/panehop/panehop/internal/protocol"
+	"github.com/panehop/panehop/internal/signaling"
+	"github.com/pion/rtcp"
+	"github.com/pion/webrtc/v4"
+	"github.com/pion/webrtc/v4/pkg/media"
+)
+
+type viewerSession struct {
+	peerID     string
+	pc         *webrtc.PeerConnection
+	videoTrack *webrtc.TrackLocalStaticSample
+	controlDC  *webrtc.DataChannel
+
+	mu         sync.Mutex
+	closed     bool
+	remoteDesc bool
+	pendingICE []webrtc.ICECandidateInit
+}
+
+func newViewerSession(
+	peerID string,
+	iceServers []webrtc.ICEServer,
+	sigClient *signaling.Client,
+	injector input.Injector,
+	readOnly bool,
+	onKeyframe func(),
+	onClosed func(peerID string),
+) (*viewerSession, error) {
+	pc, err := webrtc.NewPeerConnection(webrtc.Configuration{
+		ICEServers: iceServers,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	videoTrack, err := webrtc.NewTrackLocalStaticSample(
+		webrtc.RTPCodecCapability{
+			MimeType:    webrtc.MimeTypeH264,
+			ClockRate:   90000,
+			SDPFmtpLine: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f",
+		},
+		"panehop-video",
+		"panehop-screen",
+	)
+	if err != nil {
+		_ = pc.Close()
+		return nil, err
+	}
+
+	rtpSender, err := pc.AddTrack(videoTrack)
+	if err != nil {
+		_ = pc.Close()
+		return nil, err
+	}
+
+	// Read incoming RTCP packets so PLI/FIR immediately triggers a keyframe.
+	go func() {
+		rtcpBuf := make([]byte, 1500)
+		for {
+			n, _, rtcpErr := rtpSender.Read(rtcpBuf)
+			if rtcpErr != nil {
+				return
+			}
+			pkts, parseErr := rtcp.Unmarshal(rtcpBuf[:n])
+			if parseErr != nil {
+				continue
+			}
+			for _, p := range pkts {
+				switch p.(type) {
+				case *rtcp.PictureLossIndication, *rtcp.FullIntraRequest:
+					if onKeyframe != nil {
+						onKeyframe()
+					}
+				}
+			}
+		}
+	}()
+
+	dc, err := pc.CreateDataChannel("control", nil)
+	if err != nil {
+		_ = pc.Close()
+		return nil, err
+	}
+
+	vs := &viewerSession{
+		peerID:     peerID,
+		pc:         pc,
+		videoTrack: videoTrack,
+		controlDC:  dc,
+	}
+
+	dc.OnOpen(func() {
+		if onKeyframe != nil {
+			onKeyframe()
+		}
+	})
+
+	dc.OnMessage(func(msg webrtc.DataChannelMessage) {
+		var ctrl protocol.ControlMessage
+		if err := json.Unmarshal(msg.Data, &ctrl); err != nil {
+			return
+		}
+		switch ctrl.Type {
+		case protocol.ControlPing:
+			resp, _ := json.Marshal(protocol.ControlMessage{
+				Type:      protocol.ControlPong,
+				Timestamp: ctrl.Timestamp,
+			})
+			_ = dc.SendText(string(resp))
+		case protocol.ControlRequestKeyframe:
+			if onKeyframe != nil {
+				onKeyframe()
+			}
+		default:
+			if !readOnly && injector != nil {
+				_ = injector.Handle(ctrl)
+			}
+		}
+	})
+
+	pc.OnICECandidate(func(c *webrtc.ICECandidate) {
+		if c == nil {
+			return
+		}
+		init := c.ToJSON()
+		payload, _ := json.Marshal(protocol.ICECandidatePayload{
+			Candidate:        init.Candidate,
+			SDPMid:           init.SDPMid,
+			SDPMLineIndex:    init.SDPMLineIndex,
+			UsernameFragment: init.UsernameFragment,
+		})
+		_ = sigClient.Send(protocol.SignalingMessage{
+			Type:     protocol.TypeICECandidate,
+			TargetID: peerID,
+			Payload:  payload,
+		})
+	})
+
+	pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
+		log.Printf("[panehop] viewer %s connection state: %s", peerID, state.String())
+		if state == webrtc.PeerConnectionStateConnected && onKeyframe != nil {
+			onKeyframe()
+		}
+		if state == webrtc.PeerConnectionStateFailed || state == webrtc.PeerConnectionStateClosed {
+			vs.Close()
+			if onClosed != nil {
+				onClosed(peerID)
+			}
+		}
+	})
+
+	offer, err := pc.CreateOffer(nil)
+	if err != nil {
+		_ = pc.Close()
+		return nil, err
+	}
+	if err := pc.SetLocalDescription(offer); err != nil {
+		_ = pc.Close()
+		return nil, err
+	}
+
+	offerPayload, _ := json.Marshal(protocol.SDPPayload{
+		Type: offer.Type.String(),
+		SDP:  offer.SDP,
+	})
+	if err := sigClient.Send(protocol.SignalingMessage{
+		Type:     protocol.TypeOffer,
+		TargetID: peerID,
+		Payload:  offerPayload,
+	}); err != nil {
+		_ = pc.Close()
+		return nil, err
+	}
+
+	return vs, nil
+}
+
+func (vs *viewerSession) SetAnswer(sdp protocol.SDPPayload) error {
+	vs.mu.Lock()
+	defer vs.mu.Unlock()
+	if vs.closed {
+		return nil
+	}
+	err := vs.pc.SetRemoteDescription(webrtc.SessionDescription{
+		Type: webrtc.SDPTypeAnswer,
+		SDP:  sdp.SDP,
+	})
+	if err != nil {
+		return err
+	}
+	vs.remoteDesc = true
+	for _, c := range vs.pendingICE {
+		_ = vs.pc.AddICECandidate(c)
+	}
+	vs.pendingICE = nil
+	return nil
+}
+
+func (vs *viewerSession) AddICECandidate(c protocol.ICECandidatePayload) error {
+	init := webrtc.ICECandidateInit{
+		Candidate:        c.Candidate,
+		SDPMid:           c.SDPMid,
+		SDPMLineIndex:    c.SDPMLineIndex,
+		UsernameFragment: c.UsernameFragment,
+	}
+	vs.mu.Lock()
+	defer vs.mu.Unlock()
+	if vs.closed {
+		return nil
+	}
+	if !vs.remoteDesc {
+		vs.pendingICE = append(vs.pendingICE, init)
+		return nil
+	}
+	return vs.pc.AddICECandidate(init)
+}
+
+func (vs *viewerSession) WriteSample(s media.Sample) error {
+	vs.mu.Lock()
+	closed := vs.closed
+	vs.mu.Unlock()
+	if closed {
+		return nil
+	}
+	return vs.videoTrack.WriteSample(s)
+}
+
+func (vs *viewerSession) Close() {
+	vs.mu.Lock()
+	if vs.closed {
+		vs.mu.Unlock()
+		return
+	}
+	vs.closed = true
+	vs.mu.Unlock()
+	_ = vs.pc.Close()
+}

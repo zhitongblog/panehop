@@ -1,0 +1,344 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"log"
+	"sync"
+	"time"
+
+	"github.com/panehop/panehop/internal/capture"
+	"github.com/panehop/panehop/internal/ice"
+	"github.com/panehop/panehop/internal/input"
+	"github.com/panehop/panehop/internal/protocol"
+	"github.com/panehop/panehop/internal/signaling"
+	"github.com/pion/webrtc/v4/pkg/media"
+)
+
+// StatusSnapshot reports live agent state to UIs or CLIs.
+type StatusSnapshot struct {
+	Connected     bool   `json:"connected"`
+	SignalingURL  string `json:"signaling_url"`
+	DeviceID      string `json:"device_id"`
+	ActiveViewers int    `json:"active_viewers"`
+	LastError     string `json:"last_error,omitempty"`
+}
+
+// Options configures a PaneHop host agent.
+type Options struct {
+	DeviceID     string
+	PIN          string
+	SignalingURL string
+	ICEOptions   ice.Options
+	CaptureCfg   capture.Config
+	ReadOnly     bool
+
+	// Optional dependency overrides (used by tests or custom backends).
+	VideoSourceFactory func() capture.VideoSource
+	InputInjector      input.Injector
+	OnStatus           func(StatusSnapshot)
+}
+
+// Agent hosts a machine for remote desktop control over WebRTC.
+type Agent struct {
+	opts Options
+
+	mu            sync.Mutex
+	sigClient     *signaling.Client
+	sessions      map[string]*viewerSession
+	videoSrc      capture.VideoSource
+	captureCancel context.CancelFunc
+	connected     bool
+	lastErr       string
+}
+
+func New(opts Options) *Agent {
+	if opts.DeviceID == "" {
+		opts.DeviceID = protocol.GenerateDeviceID()
+	}
+	opts.DeviceID = protocol.NormalizeRoomID(opts.DeviceID)
+	if opts.PIN == "" {
+		opts.PIN = protocol.GeneratePIN()
+	}
+	if opts.CaptureCfg.FPS <= 0 {
+		opts.CaptureCfg = capture.DefaultConfig()
+	}
+	if opts.VideoSourceFactory == nil {
+		opts.VideoSourceFactory = capture.NewPlatformSource
+	}
+	if opts.InputInjector == nil {
+		opts.InputInjector = input.NewPlatformInjector()
+	}
+	return &Agent{
+		opts:     opts,
+		sessions: make(map[string]*viewerSession),
+	}
+}
+
+// Run connects to the signaling server and keeps reconnecting until ctx is cancelled.
+func (a *Agent) Run(ctx context.Context) error {
+	backoff := time.Second
+	for {
+		err := a.runOnce(ctx)
+		if ctx.Err() != nil {
+			a.stopAllSessions()
+			return ctx.Err()
+		}
+		a.setStatus(false, errString(err))
+		log.Printf("[panehop] signaling disconnected (%v), retrying in %s", err, backoff)
+
+		select {
+		case <-ctx.Done():
+			a.stopAllSessions()
+			return ctx.Err()
+		case <-time.After(backoff):
+		}
+		if backoff < 15*time.Second {
+			backoff *= 2
+		}
+	}
+}
+
+func (a *Agent) runOnce(ctx context.Context) error {
+	client, err := signaling.Dial(ctx, a.opts.SignalingURL)
+	if err != nil {
+		return err
+	}
+
+	a.mu.Lock()
+	a.sigClient = client
+	a.mu.Unlock()
+	defer func() {
+		_ = client.Close()
+		a.stopAllSessions()
+	}()
+
+	err = client.Send(protocol.SignalingMessage{
+		Type:    protocol.TypeHostRegister,
+		RoomID:  a.opts.DeviceID,
+		PinHash: protocol.HashPin(a.opts.DeviceID, a.opts.PIN),
+	})
+	if err != nil {
+		return err
+	}
+
+	return client.ReadLoop(ctx, func(msg protocol.SignalingMessage) {
+		a.handleSignaling(ctx, client, msg)
+	})
+}
+
+func (a *Agent) handleSignaling(ctx context.Context, client *signaling.Client, msg protocol.SignalingMessage) {
+	switch msg.Type {
+	case protocol.TypeRegistered:
+		a.setStatus(true, "")
+		log.Printf("[panehop] registered device %s on %s", protocol.FormatRoomID(a.opts.DeviceID), a.opts.SignalingURL)
+
+	case protocol.TypeViewerJoined:
+		a.startViewerSession(ctx, client, msg.PeerID)
+
+	case protocol.TypeAnswer:
+		var sdp protocol.SDPPayload
+		if err := json.Unmarshal(msg.Payload, &sdp); err != nil {
+			return
+		}
+		a.mu.Lock()
+		vs := a.sessions[msg.PeerID]
+		a.mu.Unlock()
+		if vs != nil {
+			if err := vs.SetAnswer(sdp); err != nil {
+				log.Printf("[panehop] set answer failed for %s: %v", msg.PeerID, err)
+			}
+		}
+
+	case protocol.TypeICECandidate:
+		var cand protocol.ICECandidatePayload
+		if err := json.Unmarshal(msg.Payload, &cand); err != nil {
+			return
+		}
+		a.mu.Lock()
+		vs := a.sessions[msg.PeerID]
+		a.mu.Unlock()
+		if vs != nil {
+			_ = vs.AddICECandidate(cand)
+		}
+
+	case protocol.TypePeerLeft:
+		a.removeSession(msg.PeerID)
+
+	case protocol.TypeError:
+		log.Printf("[panehop] signaling error: %s", msg.Error)
+		a.setStatus(false, msg.Error)
+	}
+}
+
+func (a *Agent) startViewerSession(ctx context.Context, client *signaling.Client, peerID string) {
+	iceOpts := a.opts.ICEOptions
+	if iceOpts.SignalingHTTP == "" {
+		iceOpts.SignalingHTTP = ice.WebSocketToHTTP(a.opts.SignalingURL)
+	}
+	iceServers := ice.ToPion(ice.Resolve(ctx, iceOpts))
+
+	vs, err := newViewerSession(
+		peerID,
+		iceServers,
+		client,
+		a.opts.InputInjector,
+		a.opts.ReadOnly,
+		func() { a.requestKeyframe() },
+		func(id string) { a.removeSession(id) },
+	)
+	if err != nil {
+		log.Printf("[panehop] failed to create viewer session %s: %v", peerID, err)
+		return
+	}
+
+	a.mu.Lock()
+	a.sessions[peerID] = vs
+	needCapture := a.videoSrc == nil
+	a.mu.Unlock()
+
+	if needCapture {
+		a.ensureCaptureStarted(ctx)
+	} else {
+		a.requestKeyframe()
+	}
+	a.emitStatus()
+}
+
+func (a *Agent) ensureCaptureStarted(parentCtx context.Context) {
+	a.mu.Lock()
+	if a.videoSrc != nil {
+		a.mu.Unlock()
+		return
+	}
+	src := a.opts.VideoSourceFactory()
+	capCtx, cancel := context.WithCancel(parentCtx)
+	a.videoSrc = src
+	a.captureCancel = cancel
+	a.mu.Unlock()
+
+	frames, err := src.Start(capCtx, a.opts.CaptureCfg)
+	if err != nil {
+		log.Printf("[panehop] screen capture start error: %v", err)
+		a.setStatus(a.connected, "Screen capture error: "+err.Error())
+		a.mu.Lock()
+		a.videoSrc = nil
+		a.captureCancel = nil
+		a.mu.Unlock()
+		cancel()
+		return
+	}
+
+	go func() {
+		for frame := range frames {
+			a.mu.Lock()
+			list := make([]*viewerSession, 0, len(a.sessions))
+			for _, s := range a.sessions {
+				list = append(list, s)
+			}
+			a.mu.Unlock()
+
+			sample := media.Sample{
+				Data:     frame.Data,
+				Duration: frame.Duration,
+			}
+			for _, s := range list {
+				_ = s.WriteSample(sample)
+			}
+		}
+	}()
+}
+
+func (a *Agent) requestKeyframe() {
+	a.mu.Lock()
+	src := a.videoSrc
+	a.mu.Unlock()
+	if src != nil {
+		src.RequestKeyframe()
+	}
+}
+
+func (a *Agent) removeSession(peerID string) {
+	a.mu.Lock()
+	vs, ok := a.sessions[peerID]
+	if ok {
+		delete(a.sessions, peerID)
+	}
+	empty := len(a.sessions) == 0
+	var src capture.VideoSource
+	var cancel context.CancelFunc
+	if empty && a.videoSrc != nil {
+		src = a.videoSrc
+		cancel = a.captureCancel
+		a.videoSrc = nil
+		a.captureCancel = nil
+	}
+	a.mu.Unlock()
+
+	if ok && vs != nil {
+		vs.Close()
+	}
+	if cancel != nil {
+		cancel()
+	}
+	if src != nil {
+		_ = src.Close()
+	}
+	a.emitStatus()
+}
+
+func (a *Agent) stopAllSessions() {
+	a.mu.Lock()
+	list := make([]*viewerSession, 0, len(a.sessions))
+	for _, s := range a.sessions {
+		list = append(list, s)
+	}
+	a.sessions = make(map[string]*viewerSession)
+	src := a.videoSrc
+	cancel := a.captureCancel
+	a.videoSrc = nil
+	a.captureCancel = nil
+	a.mu.Unlock()
+
+	for _, s := range list {
+		s.Close()
+	}
+	if cancel != nil {
+		cancel()
+	}
+	if src != nil {
+		_ = src.Close()
+	}
+	a.emitStatus()
+}
+
+func (a *Agent) setStatus(connected bool, lastErr string) {
+	a.mu.Lock()
+	a.connected = connected
+	a.lastErr = lastErr
+	a.mu.Unlock()
+	a.emitStatus()
+}
+
+func (a *Agent) emitStatus() {
+	if a.opts.OnStatus == nil {
+		return
+	}
+	a.mu.Lock()
+	snap := StatusSnapshot{
+		Connected:     a.connected,
+		SignalingURL:  a.opts.SignalingURL,
+		DeviceID:      protocol.FormatRoomID(a.opts.DeviceID),
+		ActiveViewers: len(a.sessions),
+		LastError:     a.lastErr,
+	}
+	a.mu.Unlock()
+	a.opts.OnStatus(snap)
+}
+
+func errString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}

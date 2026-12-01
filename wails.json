@@ -1,0 +1,20 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "PaneHop",
+  "outputfilename": "PaneHop",
+  "frontend:install": "pnpm install",
+  "frontend:build": "pnpm run build",
+  "frontend:dev:watcher": "pnpm run dev",
+  "frontend:dev:serverUrl": "auto",
+  "author": {
+    "name": "PaneHop Contributors",
+    "email": "opensource@panehop.dev"
+  },
+  "info": {
+    "companyName": "PaneHop",
+    "productName": "PaneHop",
+    "productVersion": "0.1.0",
+    "copyright": "Copyright (c) 2026 PaneHop Contributors",
+    "comments": "Open-source free P2P remote desktop with zero-cost relay support"
+  }
+}

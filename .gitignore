@@ -1,0 +1,25 @@
+# Binaries & build artifacts
+/build/bin/
+/bin/
+*.exe
+*.dll
+*.so
+*.dylib
+*.app
+*.dmg
+
+# Frontend & Worker
+node_modules/
+frontend/dist/
+frontend/wailsjs/
+signaling/cf-worker/.wrangler/
+signaling/cf-worker/dist/
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.log
+.env
+.env.local
