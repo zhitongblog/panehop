@@ -36,9 +36,9 @@ export const GuideSection: React.FC = () => {
       <div className="card download-banner">
         <div className="card-header" style={{ marginBottom: 14 }}>
           <div>
-            <div className="card-title">下载桌面客户端（v0.1.0 · 开源免费 · 零外部依赖）</div>
+            <div className="card-title">下载桌面客户端（v0.2.0 · 开源免费 · 零外部依赖）</div>
             <div className="hint" style={{ marginTop: 4 }}>
-              被控电脑安装桌面客户端，主控端既可以用客户端，也可以直接用任意浏览器打开本页面免安装控制。
+              支持无人值守固定密码、开机自启与 Windows 系统服务（<code>panehop-agent.exe --install-service</code>）。
             </div>
           </div>
           <a
@@ -61,10 +61,10 @@ export const GuideSection: React.FC = () => {
           </a>
           <a
             className="download-item"
-            href="https://github.com/zhitongblog/panehop/releases/latest/download/PaneHop-0.1.0-arm64.dmg"
+            href="https://github.com/zhitongblog/panehop/releases/latest/download/PaneHop-0.2.0-arm64.dmg"
           >
             <div className="download-os">macOS (Apple Silicon M1–M4)</div>
-            <div className="download-desc">PaneHop-0.1.0-arm64.dmg · 开发者签名版 (6.4 MB)</div>
+            <div className="download-desc">PaneHop-0.2.0-arm64.dmg · 开发者签名版 (6.4 MB)</div>
           </a>
           <a
             className="download-item"

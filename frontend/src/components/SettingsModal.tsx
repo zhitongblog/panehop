@@ -133,6 +133,26 @@ export const SettingsModal: React.FC<Props> = ({ config, onSave, onClose }) => {
 
           <hr style={{ border: "none", borderTop: "1px solid var(--border)", margin: "16px 0" }} />
 
+          <div className="field">
+            <label>固定无人值守密码（可选，设置后重启电脑密码不变；留空则每次随机生成）</label>
+            <input
+              className="input"
+              type="password"
+              placeholder="例如：设置一串 8 位以上强密码"
+              value={draft.fixed_pin || ""}
+              onChange={(e) => setDraft({ ...draft, fixed_pin: e.target.value })}
+            />
+          </div>
+
+          <label className="checkbox-row">
+            <input
+              type="checkbox"
+              checked={Boolean(draft.auto_start)}
+              onChange={(e) => setDraft({ ...draft, auto_start: e.target.checked })}
+            />
+            开机自动启动 PaneHop（支持 Windows / macOS 无人值守）
+          </label>
+
           <div className="row">
             <div className="field" style={{ flex: 1 }}>
               <label>目标帧率 (FPS)</label>

@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/panehop/panehop/internal/agent"
+	"github.com/panehop/panehop/internal/autostart"
 	"github.com/panehop/panehop/internal/capture"
 	"github.com/panehop/panehop/internal/config"
 	"github.com/panehop/panehop/internal/ice"
@@ -50,10 +51,16 @@ func NewApp(webFS fs.FS) *App {
 	if err != nil {
 		log.Printf("[panehop] config load warning: %v", err)
 	}
+	pin := protocol.GeneratePIN()
+	if store != nil {
+		if fixed := store.Get().FixedPIN; fixed != "" {
+			pin = fixed
+		}
+	}
 	return &App{
 		webFS: webFS,
 		store: store,
-		pin:   protocol.GeneratePIN(),
+		pin:   pin,
 	}
 }
 
@@ -222,6 +229,12 @@ func (a *App) SaveConfig(cfg config.AppConfig) HostState {
 	if a.store != nil {
 		_ = a.store.Save(cfg)
 	}
+	_ = autostart.SetEnabled(cfg.AutoStart)
+	a.mu.Lock()
+	if cfg.FixedPIN != "" {
+		a.pin = cfg.FixedPIN
+	}
+	a.mu.Unlock()
 	a.restartAgent()
 	return a.GetHostState()
 }

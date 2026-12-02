@@ -9,6 +9,8 @@ export interface AppConfig {
   custom_turn_pass: string;
   cf_turn_key_id: string;
   cf_turn_api_token: string;
+  fixed_pin: string;
+  auto_start: boolean;
   read_only: boolean;
   target_fps: number;
   bitrate_kbps: number;

@@ -27,9 +27,11 @@ type AppConfig struct {
 	CFTurnAPIToken string `json:"cf_turn_api_token"`
 
 	// Security & capture settings
-	ReadOnly   bool `json:"read_only"`
-	TargetFPS  int  `json:"target_fps"`
-	BitrateKbps int `json:"bitrate_kbps"`
+	FixedPIN    string `json:"fixed_pin"`   // Optional fixed unattended access password (persists across reboots)
+	AutoStart   bool   `json:"auto_start"`  // Launch PaneHop automatically at login
+	ReadOnly    bool   `json:"read_only"`
+	TargetFPS   int    `json:"target_fps"`
+	BitrateKbps int    `json:"bitrate_kbps"`
 }
 
 // DefaultConfig returns sensible, privacy-safe out-of-the-box settings for open-source users.

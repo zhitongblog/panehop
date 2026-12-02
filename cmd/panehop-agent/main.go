@@ -18,28 +18,53 @@ import (
 	"github.com/panehop/panehop/internal/input"
 	"github.com/panehop/panehop/internal/protocol"
 	"github.com/panehop/panehop/internal/signaling"
+	"github.com/panehop/panehop/internal/winservice"
 )
 
 func main() {
 	var (
-		signalURL = flag.String("signal", "", "Signaling WebSocket URL (e.g. wss://your-worker.workers.dev/ws)")
-		localMode = flag.Bool("local", false, "Start an embedded local signaling server on --port")
-		localPort = flag.Int("port", 8080, "Port for embedded local signaling server")
-		webDir    = flag.String("web", "frontend/dist", "Static directory to serve Web UI in --local mode")
-		deviceID  = flag.String("id", "", "Override 9-digit device ID")
-		pin       = flag.String("pin", "", "Override 6-digit access PIN (default: random)")
-		readOnly  = flag.Bool("readonly", false, "View-only mode (disable remote mouse/keyboard)")
-		mockVideo = flag.Bool("mock", false, "Use synthetic H.264 test frames instead of OS capture")
-		fps       = flag.Int("fps", 30, "Target capture FPS")
-		bitrate   = flag.Int("bitrate", 2500, "Target video bitrate in kbps")
-		turnURL   = flag.String("turn-url", "", "Optional custom TURN server URL")
-		turnUser  = flag.String("turn-user", "", "Optional custom TURN username")
-		turnPass  = flag.String("turn-pass", "", "Optional custom TURN password")
-		cfKeyID   = flag.String("cf-turn-key", os.Getenv("CF_TURN_KEY_ID"), "Optional Cloudflare Realtime TURN Key ID")
-		cfToken   = flag.String("cf-turn-token", os.Getenv("CF_TURN_API_TOKEN"), "Optional Cloudflare Realtime TURN API Token")
-		accessKey = flag.String("access-key", os.Getenv("ACCESS_KEY"), "Optional signaling server access key")
+		signalURL        = flag.String("signal", "", "Signaling WebSocket URL (e.g. wss://your-worker.workers.dev/ws)")
+		localMode        = flag.Bool("local", false, "Start an embedded local signaling server on --port")
+		localPort        = flag.Int("port", 8080, "Port for embedded local signaling server")
+		webDir           = flag.String("web", "frontend/dist", "Static directory to serve Web UI in --local mode")
+		deviceID         = flag.String("id", "", "Override 9-digit device ID")
+		pin              = flag.String("pin", "", "Override access PIN (default: fixed_pin or random)")
+		readOnly         = flag.Bool("readonly", false, "View-only mode (disable remote mouse/keyboard)")
+		mockVideo        = flag.Bool("mock", false, "Use synthetic H.264 test frames instead of OS capture")
+		fps              = flag.Int("fps", 30, "Target capture FPS")
+		bitrate          = flag.Int("bitrate", 4500, "Target video bitrate in kbps")
+		turnURL          = flag.String("turn-url", "", "Optional custom TURN server URL")
+		turnUser         = flag.String("turn-user", "", "Optional custom TURN username")
+		turnPass         = flag.String("turn-pass", "", "Optional custom TURN password")
+		cfKeyID          = flag.String("cf-turn-key", os.Getenv("CF_TURN_KEY_ID"), "Optional Cloudflare Realtime TURN Key ID")
+		cfToken          = flag.String("cf-turn-token", os.Getenv("CF_TURN_API_TOKEN"), "Optional Cloudflare Realtime TURN API Token")
+		accessKey        = flag.String("access-key", os.Getenv("ACCESS_KEY"), "Optional signaling server access key")
+		installService   = flag.Bool("install-service", false, "Install PaneHopAgent as an automatic Windows Service (Administrator required)")
+		uninstallService = flag.Bool("uninstall-service", false, "Uninstall PaneHopAgent Windows Service (Administrator required)")
 	)
 	flag.Parse()
+
+	if *installService {
+		var svcArgs []string
+		for _, arg := range os.Args[1:] {
+			if arg == "--install-service" || arg == "-install-service" {
+				continue
+			}
+			svcArgs = append(svcArgs, arg)
+		}
+		if err := winservice.Install(svcArgs); err != nil {
+			log.Fatalf("install windows service failed: %v", err)
+		}
+		fmt.Println("PaneHopAgent Windows Service installed and started successfully.")
+		return
+	}
+	if *uninstallService {
+		if err := winservice.Uninstall(); err != nil {
+			log.Fatalf("uninstall windows service failed: %v", err)
+		}
+		fmt.Println("PaneHopAgent Windows Service uninstalled.")
+		return
+	}
 
 	store, err := config.OpenStore("")
 	if err != nil {
@@ -51,7 +76,7 @@ func main() {
 	if *deviceID != "" {
 		id = protocol.NormalizeRoomID(*deviceID)
 	}
-	accessPIN := *pin
+	accessPIN := firstNonEmpty(*pin, cfg.FixedPIN)
 	if accessPIN == "" {
 		accessPIN = protocol.GeneratePIN()
 	}
@@ -116,20 +141,28 @@ func main() {
 		inj = input.NewPlatformInjector()
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-
 	ag := agent.New(agent.Options{
 		DeviceID:           id,
 		PIN:                accessPIN,
 		SignalingURL:       dialURL,
 		ICEOptions:         iceOpts,
-		CaptureCfg:         capture.Config{FPS: *fps, BitrateKbps: *bitrate, MaxWidth: 1920, MaxHeight: 1080},
+		CaptureCfg:         capture.Config{FPS: *fps, BitrateKbps: *bitrate, MaxWidth: 2560, MaxHeight: 1440},
 		ReadOnly:           *readOnly,
 		VideoSourceFactory: videoFactory,
 		InputInjector:      inj,
 	})
 
+	if winservice.IsWindowsService() {
+		if err := winservice.Run(func(svcCtx context.Context) {
+			_ = ag.Run(svcCtx)
+		}); err != nil {
+			log.Fatalf("windows service run failed: %v", err)
+		}
+		return
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
 	_ = ag.Run(ctx)
 }
 

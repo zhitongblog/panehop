@@ -60,8 +60,20 @@ jobs:
       - name: Build Windows Desktop App & NSIS Installer
         run: wails build -s -platform windows/amd64 -nsis
 
-      - name: Build Windows Headless CLI Agent
+      - name: Build Windows Headless CLI Agent (with Windows Service support)
         run: go build -o build/bin/panehop-agent-windows-amd64.exe ./cmd/panehop-agent
+
+      - name: Verify zero MinGW DLL dependencies (standalone Windows binary)
+        shell: pwsh
+        run: |
+          $dlls = objdump -p build/bin/PaneHop.exe | Select-String "DLL Name:"
+          Write-Host "PaneHop.exe DLL imports:"
+          $dlls | ForEach-Object { Write-Host $_ }
+          $bad = $dlls | Select-String -Pattern "libstdc\+\+|libgcc|libwinpthread"
+          if ($bad) {
+            Write-Error "FATAL: PaneHop.exe still dynamically links MinGW DLLs: $bad"
+            exit 1
+          }
 
       - name: Normalize Windows release filenames
         shell: pwsh

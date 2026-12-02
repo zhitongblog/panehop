@@ -21,9 +21,9 @@ sign-macos:
 		--entitlements build/darwin/entitlements.plist \
 		--sign "$(SIGN_IDENTITY)" build/bin/PaneHop.app
 	codesign --verify --deep --strict --verbose=2 build/bin/PaneHop.app
-	rm -f build/bin/PaneHop-0.1.0-arm64.dmg
-	hdiutil create -volname "PaneHop" -srcfolder build/bin/PaneHop.app -ov -format UDZO build/bin/PaneHop-0.1.0-arm64.dmg
-	codesign --force --timestamp --sign "$(SIGN_IDENTITY)" build/bin/PaneHop-0.1.0-arm64.dmg
+	rm -f build/bin/PaneHop-0.2.0-arm64.dmg
+	hdiutil create -volname "PaneHop" -srcfolder build/bin/PaneHop.app -ov -format UDZO build/bin/PaneHop-0.2.0-arm64.dmg
+	codesign --force --timestamp --sign "$(SIGN_IDENTITY)" build/bin/PaneHop-0.2.0-arm64.dmg
 
 check-worker:
 	cd signaling/cf-worker && pnpm install && pnpm run typecheck
