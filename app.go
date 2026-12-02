@@ -253,6 +253,10 @@ func (a *App) RefreshPIN() HostState {
 // SaveConfig persists new settings and restarts the background host agent.
 func (a *App) SaveConfig(cfg config.AppConfig) HostState {
 	if a.store != nil {
+		// Preserve saved recent peers when saving settings from modal.
+		if cfg.RecentPeers == nil {
+			cfg.RecentPeers = a.store.Get().RecentPeers
+		}
 		_ = a.store.Save(cfg)
 	}
 	_ = autostart.SetEnabled(cfg.AutoStart)
@@ -262,6 +266,16 @@ func (a *App) SaveConfig(cfg config.AppConfig) HostState {
 	}
 	a.mu.Unlock()
 	a.restartAgent()
+	return a.GetHostState()
+}
+
+// SaveRecentPeers updates saved connection history without restarting the background agent.
+func (a *App) SaveRecentPeers(peers []config.RecentPeer) HostState {
+	if a.store != nil {
+		cfg := a.store.Get()
+		cfg.RecentPeers = peers
+		_ = a.store.Save(cfg)
+	}
 	return a.GetHostState()
 }
 

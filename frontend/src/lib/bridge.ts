@@ -1,3 +1,12 @@
+export interface RecentPeer {
+  room_id: string;
+  name: string;
+  pin?: string;
+  signaling_url?: string;
+  access_key?: string;
+  last_connected_at: number;
+}
+
 export interface AppConfig {
   device_id: string;
   signaling_url: string;
@@ -14,6 +23,7 @@ export interface AppConfig {
   read_only: boolean;
   target_fps: number;
   bitrate_kbps: number;
+  recent_peers?: RecentPeer[];
 }
 
 export interface PermissionStatus {
@@ -38,6 +48,7 @@ interface WailsAppAPI {
   GetHostState(): Promise<HostState>;
   RefreshPIN(): Promise<HostState>;
   SaveConfig(cfg: AppConfig): Promise<HostState>;
+  SaveRecentPeers(peers: RecentPeer[]): Promise<HostState>;
   OpenPrivacySettings(kind: string): Promise<void>;
   CheckPermissions(): Promise<PermissionStatus>;
 }

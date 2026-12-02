@@ -5,7 +5,15 @@ import {
   isDesktopApp,
   type AppConfig,
   type HostState,
+  type RecentPeer,
 } from "./lib/bridge";
+import {
+  loadLocalRecentPeers,
+  persistRecentPeers,
+  removeRecentPeer,
+  renameRecentPeer,
+  upsertRecentPeer,
+} from "./lib/history";
 import { formatRoomId, RemoteSession, type StreamStats } from "./lib/webrtc";
 import { ConnectCard } from "./components/ConnectCard";
 import { GuideSection } from "./components/GuideSection";
@@ -24,6 +32,7 @@ const EMPTY_STATS: StreamStats = {
 export default function App() {
   const desktop = isDesktopApp();
   const [hostState, setHostState] = useState<HostState | null>(null);
+  const [recentPeers, setRecentPeers] = useState<RecentPeer[]>(() => loadLocalRecentPeers());
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [webTab, setWebTab] = useState<"connect" | "guide">("connect");
 
@@ -41,6 +50,9 @@ export default function App() {
     try {
       const st = await api.GetHostState();
       setHostState(st);
+      if (Array.isArray(st.config.recent_peers) && st.config.recent_peers.length > 0) {
+        setRecentPeers(st.config.recent_peers);
+      }
     } catch {
       // Ignore transient bridge errors
     }
@@ -73,11 +85,24 @@ export default function App() {
     await api.OpenPrivacySettings(kind);
   };
 
+  const handleRenamePeer = async (roomId: string, newName: string) => {
+    const next = renameRecentPeer(recentPeers, roomId, newName);
+    setRecentPeers(next);
+    await persistRecentPeers(next);
+  };
+
+  const handleRemovePeer = async (roomId: string) => {
+    const next = removeRecentPeer(recentPeers, roomId);
+    setRecentPeers(next);
+    await persistRecentPeers(next);
+  };
+
   const handleConnect = async (params: {
     roomId: string;
     pin: string;
     signalingUrl: string;
     accessKey: string;
+    rememberPin: boolean;
   }) => {
     setErrorText("");
     setConnecting(true);
@@ -93,15 +118,28 @@ export default function App() {
         }
       : undefined;
 
+    const resolvedKey = params.accessKey || hostState?.config.access_key || "";
+
     const sess = new RemoteSession({
       signalingUrl: params.signalingUrl,
-      accessKey: params.accessKey || hostState?.config.access_key || "",
+      accessKey: resolvedKey,
       roomId: params.roomId,
       pin: params.pin,
       customTurn,
       onStream: (stream) => {
         setRemoteStream(stream);
         setConnecting(false);
+        setRecentPeers((prev) => {
+          const next = upsertRecentPeer(prev, {
+            roomId: params.roomId,
+            pin: params.pin,
+            rememberPin: params.rememberPin,
+            signalingUrl: params.signalingUrl,
+            accessKey: resolvedKey,
+          });
+          void persistRecentPeers(next);
+          return next;
+        });
       },
       onStats: (s) => setStats(s),
       onStateChange: (msg) => setStatusText(msg),
@@ -206,6 +244,9 @@ export default function App() {
             connecting={connecting}
             statusText={statusText}
             errorText={errorText}
+            recentPeers={recentPeers}
+            onRenamePeer={handleRenamePeer}
+            onRemovePeer={handleRemovePeer}
             onConnect={handleConnect}
           />
         </main>
@@ -222,6 +263,9 @@ export default function App() {
               connecting={connecting}
               statusText={statusText}
               errorText={errorText}
+              recentPeers={recentPeers}
+              onRenamePeer={handleRenamePeer}
+              onRemovePeer={handleRemovePeer}
               onConnect={handleConnect}
             />
           </div>

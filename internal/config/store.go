@@ -10,6 +10,16 @@ import (
 	"github.com/panehop/panehop/internal/protocol"
 )
 
+// RecentPeer represents a saved remote device for one-click reconnection.
+type RecentPeer struct {
+	RoomID          string `json:"room_id"`
+	Name            string `json:"name"`
+	Pin             string `json:"pin,omitempty"`
+	SignalingURL    string `json:"signaling_url,omitempty"`
+	AccessKey       string `json:"access_key,omitempty"`
+	LastConnectedAt int64  `json:"last_connected_at"`
+}
+
 // AppConfig stores persistent user preferences and the stable device ID.
 type AppConfig struct {
 	DeviceID     string `json:"device_id"`
@@ -28,11 +38,12 @@ type AppConfig struct {
 	CFTurnAPIToken string `json:"cf_turn_api_token"`
 
 	// Security & capture settings
-	FixedPIN    string `json:"fixed_pin"`   // Optional fixed unattended access password (persists across reboots)
-	AutoStart   bool   `json:"auto_start"`  // Launch PaneHop automatically at login
-	ReadOnly    bool   `json:"read_only"`
-	TargetFPS   int    `json:"target_fps"`
-	BitrateKbps int    `json:"bitrate_kbps"`
+	FixedPIN    string       `json:"fixed_pin"`   // Optional fixed unattended access password (persists across reboots)
+	AutoStart   bool         `json:"auto_start"`  // Launch PaneHop automatically at login
+	ReadOnly    bool         `json:"read_only"`
+	TargetFPS   int          `json:"target_fps"`
+	BitrateKbps int          `json:"bitrate_kbps"`
+	RecentPeers []RecentPeer `json:"recent_peers,omitempty"`
 }
 
 // DefaultConfig returns sensible, privacy-safe out-of-the-box settings for open-source users.
