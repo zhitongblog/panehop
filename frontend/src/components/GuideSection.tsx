@@ -33,6 +33,49 @@ export const GuideSection: React.FC = () => {
         </p>
       </div>
 
+      <div className="card download-banner">
+        <div className="card-header" style={{ marginBottom: 14 }}>
+          <div>
+            <div className="card-title">下载桌面客户端（v0.1.0 · 开源免费 · 零外部依赖）</div>
+            <div className="hint" style={{ marginTop: 4 }}>
+              被控电脑安装桌面客户端，主控端既可以用客户端，也可以直接用任意浏览器打开本页面免安装控制。
+            </div>
+          </div>
+          <a
+            className="btn"
+            href="https://github.com/zhitongblog/panehop/releases"
+            target="_blank"
+            rel="noreferrer"
+            style={{ textDecoration: "none" }}
+          >
+            查看全部版本 →
+          </a>
+        </div>
+        <div className="download-grid">
+          <a
+            className="download-item primary"
+            href="https://github.com/zhitongblog/panehop/releases/latest/download/PaneHop-windows-amd64-portable.exe"
+          >
+            <div className="download-os">Windows (64位)</div>
+            <div className="download-desc">PaneHop-windows-amd64-portable.exe · 双击即用免安装</div>
+          </a>
+          <a
+            className="download-item"
+            href="https://github.com/zhitongblog/panehop/releases/latest/download/PaneHop-0.1.0-arm64.dmg"
+          >
+            <div className="download-os">macOS (Apple Silicon M1–M4)</div>
+            <div className="download-desc">PaneHop-0.1.0-arm64.dmg · 开发者签名版 (6.4 MB)</div>
+          </a>
+          <a
+            className="download-item"
+            href="https://github.com/zhitongblog/panehop/releases/latest/download/PaneHop-macos-universal.dmg"
+          >
+            <div className="download-os">macOS (Universal 通用版)</div>
+            <div className="download-desc">PaneHop-macos-universal.dmg · Intel & Apple Silicon</div>
+          </a>
+        </div>
+      </div>
+
       <div className="guide-grid">
         <div className="card">
           <div className="guide-step-num">方式一 · 零配置</div>

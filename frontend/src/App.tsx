@@ -167,8 +167,26 @@ export default function App() {
               className={`btn ${webTab === "guide" ? "btn-primary" : ""}`}
               onClick={() => setWebTab("guide")}
             >
-              使用与 0 元部署教程
+              下载与 0 元教程
             </button>
+            <a
+              className="btn"
+              href="https://github.com/zhitongblog/panehop/releases/latest"
+              target="_blank"
+              rel="noreferrer"
+              style={{ textDecoration: "none" }}
+            >
+              ⬇️ 下载客户端
+            </a>
+            <a
+              className="btn"
+              href="https://github.com/zhitongblog/panehop"
+              target="_blank"
+              rel="noreferrer"
+              style={{ textDecoration: "none" }}
+            >
+              GitHub
+            </a>
           </div>
         )}
       </header>
