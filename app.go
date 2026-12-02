@@ -18,6 +18,8 @@ import (
 	"github.com/panehop/panehop/internal/input"
 	"github.com/panehop/panehop/internal/protocol"
 	"github.com/panehop/panehop/internal/signaling"
+	"github.com/panehop/panehop/internal/tray"
+	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 // HostState is returned to the Wails desktop frontend.
@@ -44,6 +46,7 @@ type App struct {
 	localURL   string
 	agentStop  context.CancelFunc
 	localSrv   *http.Server
+	quitting   bool
 }
 
 func NewApp(webFS fs.FS) *App {
@@ -66,10 +69,49 @@ func NewApp(webFS fs.FS) *App {
 
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
+	tray.Start(tray.Callbacks{
+		OnShow: func() {
+			a.ShowWindow()
+		},
+		OnQuit: func() {
+			a.QuitApp()
+		},
+	})
 	a.restartAgent()
 }
 
+func (a *App) ShowWindow() {
+	if a.ctx == nil {
+		return
+	}
+	runtime.WindowUnminimise(a.ctx)
+	runtime.WindowShow(a.ctx)
+}
+
+func (a *App) QuitApp() {
+	a.mu.Lock()
+	a.quitting = true
+	a.mu.Unlock()
+	tray.Stop()
+	if a.ctx != nil {
+		runtime.Quit(a.ctx)
+	}
+}
+
+func (a *App) beforeClose(ctx context.Context) (prevent bool) {
+	a.mu.Lock()
+	q := a.quitting
+	a.mu.Unlock()
+	if q {
+		return false
+	}
+	// Hide to system tray instead of exiting so remote desktop remains online.
+	runtime.WindowHide(ctx)
+	return true
+}
+
 func (a *App) shutdown(_ context.Context) {
+	tray.Stop()
 	a.mu.Lock()
 	if a.agentStop != nil {
 		a.agentStop()

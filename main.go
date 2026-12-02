@@ -18,17 +18,25 @@ func main() {
 	app := NewApp(assets)
 
 	err := wails.Run(&options.App{
-		Title:     "PaneHop — Open-Source P2P Remote Desktop",
-		Width:     960,
-		Height:    640,
-		MinWidth:  780,
-		MinHeight: 540,
+		Title:             "PaneHop — Open-Source P2P Remote Desktop",
+		Width:             960,
+		Height:            640,
+		MinWidth:          780,
+		MinHeight:         540,
+		HideWindowOnClose: true,
 		AssetServer: &assetserver.Options{
 			Assets: assets,
 		},
 		BackgroundColour: &options.RGBA{R: 11, G: 15, B: 23, A: 1},
 		OnStartup:        app.startup,
+		OnBeforeClose:    app.beforeClose,
 		OnShutdown:       app.shutdown,
+		SingleInstanceLock: &options.SingleInstanceLock{
+			UniqueId: "dev.panehop.app",
+			OnSecondInstanceLaunch: func(_ options.SecondInstanceData) {
+				app.ShowWindow()
+			},
+		},
 		Bind: []interface{}{
 			app,
 		},

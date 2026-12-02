@@ -36,9 +36,9 @@ export const GuideSection: React.FC = () => {
       <div className="card download-banner">
         <div className="card-header" style={{ marginBottom: 14 }}>
           <div>
-            <div className="card-title">下载桌面客户端（v0.2.0 · 开源免费 · 零外部依赖）</div>
+            <div className="card-title">下载桌面客户端（v0.3.0 · 开源免费 · 系统托盘常驻）</div>
             <div className="hint" style={{ marginTop: 4 }}>
-              支持无人值守固定密码、开机自启与 Windows 系统服务（<code>panehop-agent.exe --install-service</code>）。
+              支持标准安装向导（自动建桌面与开始菜单快捷方式）、关闭窗口缩到托盘挂机、固定无人值守密码与开机自启。
             </div>
           </div>
           <a
@@ -54,17 +54,24 @@ export const GuideSection: React.FC = () => {
         <div className="download-grid">
           <a
             className="download-item primary"
-            href="https://github.com/zhitongblog/panehop/releases/latest/download/PaneHop-windows-amd64-portable.exe"
+            href="https://github.com/zhitongblog/panehop/releases/latest/download/PaneHop-amd64-installer.exe"
           >
-            <div className="download-os">Windows (64位)</div>
-            <div className="download-desc">PaneHop-windows-amd64-portable.exe · 双击即用免安装</div>
+            <div className="download-os">Windows 安装包（推荐 · 64位）</div>
+            <div className="download-desc">PaneHop-amd64-installer.exe · 自动建桌面快捷方式 & 托盘常驻</div>
           </a>
           <a
             className="download-item"
-            href="https://github.com/zhitongblog/panehop/releases/latest/download/PaneHop-0.2.0-arm64.dmg"
+            href="https://github.com/zhitongblog/panehop/releases/latest/download/PaneHop-windows-amd64-portable.exe"
+          >
+            <div className="download-os">Windows 绿色便携版</div>
+            <div className="download-desc">PaneHop-windows-amd64-portable.exe · 免安装直接运行</div>
+          </a>
+          <a
+            className="download-item"
+            href="https://github.com/zhitongblog/panehop/releases/latest/download/PaneHop-0.3.0-arm64.dmg"
           >
             <div className="download-os">macOS (Apple Silicon M1–M4)</div>
-            <div className="download-desc">PaneHop-0.2.0-arm64.dmg · 开发者签名版 (6.4 MB)</div>
+            <div className="download-desc">PaneHop-0.3.0-arm64.dmg · 开发者签名版</div>
           </a>
           <a
             className="download-item"
