@@ -12,13 +12,11 @@
 #include <strmif.h>
 
 #include <atomic>
-#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
-#include <thread>
 #include <vector>
 
 #include "windows_dxgi_mf.h"
@@ -80,7 +78,7 @@ struct PaneHopWinSession {
 
     std::atomic<bool> running{false};
     std::atomic<bool> force_keyframe{true};
-    std::thread worker;
+    HANDLE worker = nullptr;
 };
 
 static bool init_mf_h264_encoder(int width, int height, int fps, int bitrate_kbps, IMFTransform **out_mft, ICodecAPI **out_codec_api) {
@@ -280,7 +278,7 @@ static void win_capture_loop(PaneHopWinSession *s) {
     int64_t sample_time = 0;
 
     while (s->running.load()) {
-        auto t0 = std::chrono::steady_clock::now();
+        ULONGLONG t0 = GetTickCount64();
 
         bool got_frame = false;
         if (use_dxgi && dupl != nullptr) {
@@ -405,10 +403,10 @@ static void win_capture_loop(PaneHopWinSession *s) {
             }
         }
 
-        auto elapsed = std::chrono::steady_clock::now() - t0;
-        auto target = std::chrono::milliseconds(1000 / (s->fps > 0 ? s->fps : 30));
+        ULONGLONG elapsed = GetTickCount64() - t0;
+        ULONGLONG target = (ULONGLONG)(1000 / (s->fps > 0 ? s->fps : 30));
         if (elapsed < target) {
-            std::this_thread::sleep_for(target - elapsed);
+            Sleep((DWORD)(target - elapsed));
         }
     }
 
@@ -420,6 +418,11 @@ static void win_capture_loop(PaneHopWinSession *s) {
     safe_release(&d3d_dev);
     MFShutdown();
     CoUninitialize();
+}
+
+static DWORD WINAPI win_capture_thread_proc(LPVOID param) {
+    win_capture_loop((PaneHopWinSession *)param);
+    return 0;
 }
 
 void *panehop_win_start(int fps, int bitrate_kbps, int max_width, int max_height, panehop_win_frame_cb cb, void *user_ctx, char **err_out) {
@@ -455,7 +458,7 @@ void *panehop_win_start(int fps, int bitrate_kbps, int max_width, int max_height
     s->user_ctx = user_ctx;
     s->running.store(true);
     s->force_keyframe.store(true);
-    s->worker = std::thread(win_capture_loop, s);
+    s->worker = CreateThread(nullptr, 0, win_capture_thread_proc, s, 0, nullptr);
     return (void *)s;
 }
 
@@ -469,8 +472,10 @@ void panehop_win_stop(void *handle) {
     if (!handle) return;
     auto *s = (PaneHopWinSession *)handle;
     s->running.store(false);
-    if (s->worker.joinable()) {
-        s->worker.join();
+    if (s->worker != nullptr) {
+        WaitForSingleObject(s->worker, 5000);
+        CloseHandle(s->worker);
+        s->worker = nullptr;
     }
     delete s;
 }
