@@ -134,8 +134,14 @@ jobs:
       - name: Build macOS Desktop App (Universal)
         run: wails build -s -platform darwin/universal
 
-      - name: Package macOS DMG
-        run: hdiutil create -volname "PaneHop" -srcfolder build/bin/PaneHop.app -ov -format UDZO build/bin/PaneHop-macos-universal.dmg
+      - name: Package macOS DMG (with /Applications drag-to-install link)
+        run: |
+          rm -rf build/dmg-stage build/bin/PaneHop-macos-universal.dmg
+          mkdir -p build/dmg-stage
+          ditto build/bin/PaneHop.app build/dmg-stage/PaneHop.app
+          ln -s /Applications build/dmg-stage/Applications
+          hdiutil create -volname "PaneHop" -srcfolder build/dmg-stage -ov -format UDZO build/bin/PaneHop-macos-universal.dmg
+          rm -rf build/dmg-stage
 
       - name: Upload macOS Artifacts
         uses: actions/upload-artifact@v4
