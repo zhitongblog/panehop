@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -92,20 +93,29 @@ func main() {
 	}
 
 	wsURL := firstNonEmpty(*signalURL, cfg.SignalingURL)
+	actualPort := *localPort
 	if *localMode || wsURL == "" {
 		srv := signaling.NewServer(iceOpts)
 		var staticHandler http.Handler
 		if info, statErr := os.Stat(*webDir); statErr == nil && info.IsDir() {
 			staticHandler = http.FileServer(http.Dir(*webDir))
 		}
-		addr := fmt.Sprintf(":%d", *localPort)
+		ln, listenErr := net.Listen("tcp", fmt.Sprintf(":%d", *localPort))
+		if listenErr != nil {
+			log.Printf("[panehop] port %d is busy (%v), picking a free port automatically", *localPort, listenErr)
+			ln, listenErr = net.Listen("tcp", ":0")
+			if listenErr != nil {
+				log.Fatalf("listen local server: %v", listenErr)
+			}
+		}
+		actualPort = ln.Addr().(*net.TCPAddr).Port
 		go func() {
-			log.Printf("[panehop] local signaling & web server listening on http://localhost:%d", *localPort)
-			if listenErr := http.ListenAndServe(addr, srv.Handler(staticHandler)); listenErr != nil {
-				log.Printf("[panehop] local server stopped: %v", listenErr)
+			log.Printf("[panehop] local signaling & web server listening on http://localhost:%d", actualPort)
+			if err := http.Serve(ln, srv.Handler(staticHandler)); err != nil {
+				log.Printf("[panehop] local server stopped: %v", err)
 			}
 		}()
-		wsURL = fmt.Sprintf("ws://127.0.0.1:%d/ws", *localPort)
+		wsURL = fmt.Sprintf("ws://127.0.0.1:%d/ws", actualPort)
 	}
 	dialURL := wsURL
 	if resolvedKey != "" {
@@ -123,7 +133,7 @@ func main() {
 	fmt.Printf("  Access PIN: %s\n", accessPIN)
 	fmt.Printf("  Signaling : %s\n", wsURL)
 	if *localMode || *signalURL == "" {
-		fmt.Printf("  Browser UI: http://localhost:%d\n", *localPort)
+		fmt.Printf("  Browser UI: http://localhost:%d\n", actualPort)
 	}
 	fmt.Println("==========================================")
 
