@@ -314,7 +314,7 @@ export class RemoteSession {
 
   private startStatsLoop() {
     if (this.statsTimer !== null) return;
-    this.statsTimer = window.setInterval(async () => {
+    const poll = async () => {
       if (!this.pc) return;
       try {
         const report = await this.pc.getStats();
@@ -359,7 +359,9 @@ export class RemoteSession {
       } catch {
         // Ignore transient stats errors
       }
-    }, 1000);
+    };
+    void poll();
+    this.statsTimer = window.setInterval(poll, 1000);
   }
 
   close() {

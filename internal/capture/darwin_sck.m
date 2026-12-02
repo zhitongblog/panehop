@@ -167,9 +167,9 @@ static void set_err(char **err_out, NSString *msg) {
 void *panehop_sck_start(int fps, int bitrate_kbps, int max_width, int max_height, panehop_frame_cb cb, void *user_ctx, char **err_out) {
     @autoreleasepool {
         if (fps <= 0) fps = 30;
-        if (bitrate_kbps <= 0) bitrate_kbps = 2500;
-        if (max_width <= 0) max_width = 1920;
-        if (max_height <= 0) max_height = 1080;
+        if (bitrate_kbps <= 0) bitrate_kbps = 4500;
+        if (max_width <= 0) max_width = 2560;
+        if (max_height <= 0) max_height = 1440;
 
         __block SCShareableContent *content = nil;
         __block NSError *contentErr = nil;
@@ -190,8 +190,19 @@ void *panehop_sck_start(int fps, int bitrate_kbps, int max_width, int max_height
         }
 
         SCDisplay *display = content.displays.firstObject;
-        int w = (int)display.width;
-        int h = (int)display.height;
+        // Capture native Retina pixels (2x on HiDPI displays) capped to max_width x max_height for crisp text.
+        double backingScale = 1.0;
+        CGDisplayModeRef mode = CGDisplayCopyDisplayMode(display.displayID);
+        if (mode != NULL) {
+            size_t pixW = CGDisplayModeGetPixelWidth(mode);
+            size_t ptW = CGDisplayModeGetWidth(mode);
+            if (ptW > 0 && pixW > ptW) {
+                backingScale = (double)pixW / (double)ptW;
+            }
+            CGDisplayModeRelease(mode);
+        }
+        int w = (int)((double)display.width * backingScale);
+        int h = (int)((double)display.height * backingScale);
         if (w > max_width || h > max_height) {
             double scaleW = (double)max_width / (double)w;
             double scaleH = (double)max_height / (double)h;
@@ -235,7 +246,7 @@ void *panehop_sck_start(int fps, int bitrate_kbps, int max_width, int max_height
 
         VTSessionSetProperty(session->vtSession, kVTCompressionPropertyKey_RealTime, kCFBooleanTrue);
         VTSessionSetProperty(session->vtSession, kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse);
-        VTSessionSetProperty(session->vtSession, kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_Baseline_AutoLevel);
+        VTSessionSetProperty(session->vtSession, kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_High_AutoLevel);
 
         int maxKeyInterval = fps * 2;
         CFNumberRef keyIntervalNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &maxKeyInterval);

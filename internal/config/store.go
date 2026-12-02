@@ -42,7 +42,7 @@ func DefaultConfig() AppConfig {
 		UseLocalMode: true,
 		ReadOnly:     false,
 		TargetFPS:    30,
-		BitrateKbps:  2500,
+		BitrateKbps:  4500,
 	}
 }
 

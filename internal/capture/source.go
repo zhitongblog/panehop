@@ -13,13 +13,13 @@ type Config struct {
 	MaxHeight   int
 }
 
-// DefaultConfig returns balanced remote desktop defaults (1080p @ 30fps, 2.5 Mbps).
+// DefaultConfig returns balanced high-clarity remote desktop defaults (up to 1440p @ 30fps, 4.5 Mbps).
 func DefaultConfig() Config {
 	return Config{
 		FPS:         30,
-		BitrateKbps: 2500,
-		MaxWidth:    1920,
-		MaxHeight:   1080,
+		BitrateKbps: 4500,
+		MaxWidth:    2560,
+		MaxHeight:   1440,
 	}
 }
 
