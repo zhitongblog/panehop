@@ -11,19 +11,16 @@
 #include <codecapi.h>
 #include <strmif.h>
 
-#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <string>
-#include <vector>
 
 #include "windows_dxgi_mf.h"
 
-static void set_win_err(char **err_out, const std::string &msg) {
-    if (err_out != nullptr) {
-        *err_out = _strdup(msg.c_str());
+static void set_win_err(char **err_out, const char *msg) {
+    if (err_out != nullptr && msg != nullptr) {
+        *err_out = _strdup(msg);
     }
 }
 
@@ -69,16 +66,16 @@ static void bgra_to_nv12(const uint8_t *bgra, int stride, int width, int height,
 }
 
 struct PaneHopWinSession {
-    int fps = 30;
-    int bitrate_kbps = 2500;
-    int width = 1280;
-    int height = 720;
-    panehop_win_frame_cb callback = nullptr;
-    void *user_ctx = nullptr;
+    int fps;
+    int bitrate_kbps;
+    int width;
+    int height;
+    panehop_win_frame_cb callback;
+    void *user_ctx;
 
-    std::atomic<bool> running{false};
-    std::atomic<bool> force_keyframe{true};
-    HANDLE worker = nullptr;
+    volatile LONG running;
+    volatile LONG force_keyframe;
+    HANDLE worker;
 };
 
 static bool init_mf_h264_encoder(int width, int height, int fps, int bitrate_kbps, IMFTransform **out_mft, ICodecAPI **out_codec_api) {
@@ -180,7 +177,7 @@ static bool init_mf_h264_encoder(int width, int height, int fps, int bitrate_kbp
     return true;
 }
 
-static bool capture_gdi_bgra(int dst_w, int dst_h, std::vector<uint8_t> &bgra_buf) {
+static bool capture_gdi_bgra(int dst_w, int dst_h, uint8_t *bgra_buf) {
     HDC screen_dc = GetDC(nullptr);
     if (!screen_dc) return false;
     int src_w = GetSystemMetrics(SM_CXSCREEN);
@@ -206,8 +203,7 @@ static bool capture_gdi_bgra(int dst_w, int dst_h, std::vector<uint8_t> &bgra_bu
     bmi.bmiHeader.biBitCount = 32;
     bmi.bmiHeader.biCompression = BI_RGB;
 
-    bgra_buf.resize((size_t)dst_w * (size_t)dst_h * 4);
-    GetDIBits(mem_dc, bmp, 0, (UINT)dst_h, bgra_buf.data(), &bmi, DIB_RGB_COLORS);
+    GetDIBits(mem_dc, bmp, 0, (UINT)dst_h, bgra_buf, &bmi, DIB_RGB_COLORS);
 
     SelectObject(mem_dc, old);
     DeleteObject(bmp);
@@ -269,15 +265,28 @@ static void win_capture_loop(PaneHopWinSession *s) {
         return;
     }
 
+    const size_t bgra_size = (size_t)enc_w * (size_t)enc_h * 4;
     const size_t nv12_size = (size_t)enc_w * (size_t)enc_h * 3 / 2;
-    std::vector<uint8_t> bgra_buf;
-    std::vector<uint8_t> nv12_buf(nv12_size);
+    uint8_t *bgra_buf = (uint8_t *)malloc(bgra_size);
+    uint8_t *nv12_buf = (uint8_t *)malloc(nv12_size);
+    if (!bgra_buf || !nv12_buf) {
+        free(bgra_buf);
+        free(nv12_buf);
+        safe_release(&codec_api);
+        safe_release(&mft);
+        safe_release(&dupl);
+        safe_release(&d3d_ctx);
+        safe_release(&d3d_dev);
+        MFShutdown();
+        CoUninitialize();
+        return;
+    }
 
     const int64_t frame_dur_100ns = 10000000LL / (s->fps > 0 ? s->fps : 30);
     const int64_t frame_dur_ns = 1000000000LL / (s->fps > 0 ? s->fps : 30);
     int64_t sample_time = 0;
 
-    while (s->running.load()) {
+    while (InterlockedCompareExchange(&s->running, 1, 1) != 0) {
         ULONGLONG t0 = GetTickCount64();
 
         bool got_frame = false;
@@ -301,7 +310,7 @@ static void win_capture_loop(PaneHopWinSession *s) {
                         d3d_ctx->CopyResource(staging, tex);
                         D3D11_MAPPED_SUBRESOURCE mapped;
                         if (SUCCEEDED(d3d_ctx->Map(staging, 0, D3D11_MAP_READ, 0, &mapped))) {
-                            bgra_to_nv12((const uint8_t *)mapped.pData, (int)mapped.RowPitch, enc_w, enc_h, nv12_buf.data());
+                            bgra_to_nv12((const uint8_t *)mapped.pData, (int)mapped.RowPitch, enc_w, enc_h, nv12_buf);
                             d3d_ctx->Unmap(staging, 0);
                             got_frame = true;
                         }
@@ -317,13 +326,13 @@ static void win_capture_loop(PaneHopWinSession *s) {
 
         if (!got_frame) {
             if (capture_gdi_bgra(enc_w, enc_h, bgra_buf)) {
-                bgra_to_nv12(bgra_buf.data(), enc_w * 4, enc_w, enc_h, nv12_buf.data());
+                bgra_to_nv12(bgra_buf, enc_w * 4, enc_w, enc_h, nv12_buf);
                 got_frame = true;
             }
         }
 
         if (got_frame) {
-            if (s->force_keyframe.exchange(false) && codec_api != nullptr) {
+            if (InterlockedExchange(&s->force_keyframe, 0) != 0 && codec_api != nullptr) {
                 VARIANT kf;
                 VariantInit(&kf);
                 kf.vt = VT_UI4;
@@ -336,7 +345,7 @@ static void win_capture_loop(PaneHopWinSession *s) {
             if (SUCCEEDED(MFCreateSample(&in_sample)) && SUCCEEDED(MFCreateMemoryBuffer((DWORD)nv12_size, &in_buf))) {
                 BYTE *ptr = nullptr;
                 if (SUCCEEDED(in_buf->Lock(&ptr, nullptr, nullptr))) {
-                    memcpy(ptr, nv12_buf.data(), nv12_size);
+                    memcpy(ptr, nv12_buf, nv12_size);
                     in_buf->Unlock();
                     in_buf->SetCurrentLength((DWORD)nv12_size);
                 }
@@ -410,6 +419,8 @@ static void win_capture_loop(PaneHopWinSession *s) {
         }
     }
 
+    free(bgra_buf);
+    free(nv12_buf);
     safe_release(&codec_api);
     safe_release(&mft);
     safe_release(&staging);
@@ -449,15 +460,19 @@ void *panehop_win_start(int fps, int bitrate_kbps, int max_width, int max_height
     if (w < 64) w = 640;
     if (h < 64) h = 360;
 
-    auto *s = new PaneHopWinSession();
+    auto *s = (PaneHopWinSession *)calloc(1, sizeof(PaneHopWinSession));
+    if (!s) {
+        set_win_err(err_out, "out of memory");
+        return nullptr;
+    }
     s->fps = fps;
     s->bitrate_kbps = bitrate_kbps;
     s->width = w;
     s->height = h;
     s->callback = cb;
     s->user_ctx = user_ctx;
-    s->running.store(true);
-    s->force_keyframe.store(true);
+    InterlockedExchange(&s->running, 1);
+    InterlockedExchange(&s->force_keyframe, 1);
     s->worker = CreateThread(nullptr, 0, win_capture_thread_proc, s, 0, nullptr);
     return (void *)s;
 }
@@ -465,17 +480,17 @@ void *panehop_win_start(int fps, int bitrate_kbps, int max_width, int max_height
 void panehop_win_request_keyframe(void *handle) {
     if (!handle) return;
     auto *s = (PaneHopWinSession *)handle;
-    s->force_keyframe.store(true);
+    InterlockedExchange(&s->force_keyframe, 1);
 }
 
 void panehop_win_stop(void *handle) {
     if (!handle) return;
     auto *s = (PaneHopWinSession *)handle;
-    s->running.store(false);
+    InterlockedExchange(&s->running, 0);
     if (s->worker != nullptr) {
         WaitForSingleObject(s->worker, 5000);
         CloseHandle(s->worker);
         s->worker = nullptr;
     }
-    delete s;
+    free(s);
 }

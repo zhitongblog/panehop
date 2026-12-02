@@ -3,8 +3,8 @@
 package capture
 
 /*
-#cgo CXXFLAGS: -std=c++17
-#cgo LDFLAGS: -static-libgcc -static-libstdc++ -Wl,-Bstatic -lpthread -Wl,-Bdynamic -ld3d11 -ldxgi -lmfplat -lmfuuid -lole32 -loleaut32 -lgdi32 -luser32
+#cgo CXXFLAGS: -std=c++17 -fno-exceptions -fno-rtti
+#cgo LDFLAGS: -static-libgcc -static-libstdc++ -ld3d11 -ldxgi -lmfplat -lmfuuid -lole32 -loleaut32 -lgdi32 -luser32
 
 #include <stdlib.h>
 #include "windows_dxgi_mf.h"
