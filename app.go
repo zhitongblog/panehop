@@ -46,7 +46,6 @@ type App struct {
 	localURL   string
 	agentStop  context.CancelFunc
 	localSrv   *http.Server
-	quitting   bool
 }
 
 func NewApp(webFS fs.FS) *App {
@@ -89,25 +88,10 @@ func (a *App) ShowWindow() {
 }
 
 func (a *App) QuitApp() {
-	a.mu.Lock()
-	a.quitting = true
-	a.mu.Unlock()
 	tray.Stop()
 	if a.ctx != nil {
 		runtime.Quit(a.ctx)
 	}
-}
-
-func (a *App) beforeClose(ctx context.Context) (prevent bool) {
-	a.mu.Lock()
-	q := a.quitting
-	a.mu.Unlock()
-	if q {
-		return false
-	}
-	// Hide to system tray instead of exiting so remote desktop remains online.
-	runtime.WindowHide(ctx)
-	return true
 }
 
 func (a *App) shutdown(_ context.Context) {

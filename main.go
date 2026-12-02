@@ -3,6 +3,7 @@ package main
 import (
 	"embed"
 	"log"
+	goruntime "runtime"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
@@ -23,13 +24,12 @@ func main() {
 		Height:            640,
 		MinWidth:          780,
 		MinHeight:         540,
-		HideWindowOnClose: true,
+		HideWindowOnClose: goruntime.GOOS == "windows",
 		AssetServer: &assetserver.Options{
 			Assets: assets,
 		},
 		BackgroundColour: &options.RGBA{R: 11, G: 15, B: 23, A: 1},
 		OnStartup:        app.startup,
-		OnBeforeClose:    app.beforeClose,
 		OnShutdown:       app.shutdown,
 		SingleInstanceLock: &options.SingleInstanceLock{
 			UniqueId: "dev.panehop.app",
