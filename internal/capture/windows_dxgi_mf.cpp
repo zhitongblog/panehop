@@ -78,44 +78,126 @@ struct PaneHopWinSession {
     HANDLE worker;
 };
 
-static bool init_mf_h264_encoder(int width, int height, int fps, int bitrate_kbps, IMFTransform **out_mft, ICodecAPI **out_codec_api) {
-    MFT_REGISTER_TYPE_INFO out_type = { MFMediaType_Video, MFVideoFormat_H264 };
-    IMFActivate **activates = nullptr;
-    UINT32 count = 0;
+struct SpsPpsCache {
+    uint8_t data[512];
+    size_t len;
+};
 
-    // Prefer synchronous MFT (includes hardware-backed or MS H.264 MFT with simplest lock-step pipeline).
-    HRESULT hr = MFTEnumEx(
-        MFT_CATEGORY_VIDEO_ENCODER,
-        MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_LOCALMFT | MFT_ENUM_FLAG_SORTANDFILTER,
-        nullptr,
-        &out_type,
-        &activates,
-        &count
-    );
-    if (FAILED(hr) || count == 0) {
-        return false;
+// Scan Annex-B buffer for SPS (7) / PPS (8) NAL units and detect IDR (5).
+static void inspect_annexb(const uint8_t *buf, size_t len, SpsPpsCache *cache, bool *has_sps, bool *has_idr) {
+    *has_sps = false;
+    *has_idr = false;
+
+    size_t i = 0;
+    while (i + 3 < len) {
+        size_t start_len = 0;
+        if (buf[i] == 0x00 && buf[i + 1] == 0x00 && buf[i + 2] == 0x01) {
+            start_len = 3;
+        } else if (i + 4 < len && buf[i] == 0x00 && buf[i + 1] == 0x00 && buf[i + 2] == 0x00 && buf[i + 3] == 0x01) {
+            start_len = 4;
+        }
+        if (start_len == 0) {
+            i++;
+            continue;
+        }
+
+        size_t nal_start = i + start_len;
+        if (nal_start >= len) break;
+
+        // Find next start code
+        size_t next = nal_start + 1;
+        while (next + 3 < len) {
+            if (buf[next] == 0x00 && buf[next + 1] == 0x00 &&
+                (buf[next + 2] == 0x01 || (next + 4 < len && buf[next + 2] == 0x00 && buf[next + 3] == 0x01))) {
+                break;
+            }
+            next++;
+        }
+        if (next + 3 >= len) next = len;
+
+        uint8_t nal_type = buf[nal_start] & 0x1F;
+        if (nal_type == 7) {
+            *has_sps = true;
+            // Reset cache with this fresh SPS (+ following PPS if present in same buffer)
+            size_t chunk_len = next - i;
+            if (chunk_len <= sizeof(cache->data)) {
+                memcpy(cache->data, buf + i, chunk_len);
+                cache->len = chunk_len;
+            }
+        } else if (nal_type == 8) {
+            size_t chunk_len = next - i;
+            if (cache->len + chunk_len <= sizeof(cache->data)) {
+                memcpy(cache->data + cache->len, buf + i, chunk_len);
+                cache->len += chunk_len;
+            }
+        } else if (nal_type == 5) {
+            *has_idr = true;
+        }
+
+        i = next;
     }
+}
+
+static void extract_seq_header_from_mft(IMFTransform *mft, SpsPpsCache *cache) {
+    IMFMediaType *cur_mt = nullptr;
+    if (SUCCEEDED(mft->GetOutputCurrentType(0, &cur_mt)) && cur_mt != nullptr) {
+        UINT32 blob_len = 0;
+        if (SUCCEEDED(cur_mt->GetBlobSize(MF_MT_MPEG_SEQUENCE_HEADER, &blob_len)) &&
+            blob_len > 0 && blob_len <= sizeof(cache->data)) {
+            if (SUCCEEDED(cur_mt->GetBlob(MF_MT_MPEG_SEQUENCE_HEADER, cache->data, blob_len, &blob_len))) {
+                cache->len = blob_len;
+            }
+        }
+        safe_release(&cur_mt);
+    }
+}
+
+static bool init_mf_h264_encoder(int width, int height, int fps, int bitrate_kbps, IMFTransform **out_mft, ICodecAPI **out_codec_api) {
+    // Explicit CLSID_CMSH264EncoderMFT ({6CA50344-051A-4DED-9779-A43305165E35}):
+    // Built into every Windows 10/11 machine, 100% synchronous, rock-solid Annex-B output.
+    static const GUID kCLSID_CMSH264EncoderMFT = {
+        0x6ca50344, 0x051a, 0x4ded, {0x97, 0x79, 0xa4, 0x33, 0x05, 0x16, 0x5e, 0x35}
+    };
+    static const GUID kIID_IMFTransform = {
+        0xbf94c121, 0x5b05, 0x4e6f, {0x80, 0x00, 0xba, 0x59, 0x89, 0x61, 0x41, 0x4d}
+    };
+    static const GUID kIID_ICodecAPI = {
+        0x901db4c7, 0x31ce, 0x41a2, {0x85, 0xdc, 0x8f, 0xa0, 0xbf, 0x41, 0xb8, 0xda}
+    };
 
     IMFTransform *mft = nullptr;
-    for (UINT32 i = 0; i < count; i++) {
-        hr = activates[i]->ActivateObject(IID_PPV_ARGS(&mft));
-        if (SUCCEEDED(hr) && mft != nullptr) {
-            break;
+    HRESULT hr = CoCreateInstance(kCLSID_CMSH264EncoderMFT, nullptr, CLSCTX_INPROC_SERVER, kIID_IMFTransform, (void **)&mft);
+
+    // Fallback to MFTEnumEx synchronous MFT if direct CLSID instantiation fails.
+    if (FAILED(hr) || mft == nullptr) {
+        MFT_REGISTER_TYPE_INFO out_type = { MFMediaType_Video, MFVideoFormat_H264 };
+        IMFActivate **activates = nullptr;
+        UINT32 count = 0;
+        hr = MFTEnumEx(
+            MFT_CATEGORY_VIDEO_ENCODER,
+            MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_LOCALMFT | MFT_ENUM_FLAG_SORTANDFILTER,
+            nullptr,
+            &out_type,
+            &activates,
+            &count
+        );
+        if (SUCCEEDED(hr) && count > 0) {
+            for (UINT32 i = 0; i < count; i++) {
+                if (SUCCEEDED(activates[i]->ActivateObject(kIID_IMFTransform, (void **)&mft)) && mft != nullptr) {
+                    break;
+                }
+            }
+            for (UINT32 i = 0; i < count; i++) {
+                activates[i]->Release();
+            }
+            CoTaskMemFree(activates);
         }
     }
-    for (UINT32 i = 0; i < count; i++) {
-        activates[i]->Release();
-    }
-    CoTaskMemFree(activates);
 
     if (mft == nullptr) {
         return false;
     }
 
-    // Explicit IID_ICodecAPI ({901DB4C7-31CE-41A2-85DC-8FA0BF41B8DA}) for MinGW compatibility.
-    static const GUID kIID_ICodecAPI = {
-        0x901db4c7, 0x31ce, 0x41a2, {0x85, 0xdc, 0x8f, 0xa0, 0xbf, 0x41, 0xb8, 0xda}
-    };
     ICodecAPI *codec_api = nullptr;
     if (SUCCEEDED(mft->QueryInterface(kIID_ICodecAPI, (void **)&codec_api))) {
         VARIANT v;
@@ -129,9 +211,15 @@ static bool init_mf_h264_encoder(int width, int height, int fps, int bitrate_kbp
         gop.vt = VT_UI4;
         gop.ulVal = (ULONG)(fps * 2);
         codec_api->SetValue(&CODECAPI_AVEncMPVGOPSize, &gop);
+
+        VARIANT bframes;
+        VariantInit(&bframes);
+        bframes.vt = VT_UI4;
+        bframes.ulVal = 0;
+        codec_api->SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &bframes);
     }
 
-    // Configure Output Media Type (H.264 Baseline)
+    // Configure Output Media Type (H.264 Baseline for 100% WebRTC compatibility)
     IMFMediaType *out_mt = nullptr;
     MFCreateMediaType(&out_mt);
     out_mt->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
@@ -216,7 +304,6 @@ static void win_capture_loop(PaneHopWinSession *s) {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     MFStartup(MF_VERSION);
 
-    // Try DXGI Desktop Duplication first; if unavailable (e.g. RDP/VM/lock), cleanly fall back to GDI.
     ID3D11Device *d3d_dev = nullptr;
     ID3D11DeviceContext *d3d_ctx = nullptr;
     IDXGIOutputDuplication *dupl = nullptr;
@@ -251,7 +338,6 @@ static void win_capture_loop(PaneHopWinSession *s) {
 
     int enc_w = s->width;
     int enc_h = s->height;
-    // If DXGI matches our target dimensions (no scaling needed), use DXGI directly.
     bool use_dxgi = (dupl != nullptr && dxgi_w == enc_w && dxgi_h == enc_h);
 
     IMFTransform *mft = nullptr;
@@ -265,13 +351,20 @@ static void win_capture_loop(PaneHopWinSession *s) {
         return;
     }
 
+    SpsPpsCache sps_pps;
+    ZeroMemory(&sps_pps, sizeof(sps_pps));
+    extract_seq_header_from_mft(mft, &sps_pps);
+
     const size_t bgra_size = (size_t)enc_w * (size_t)enc_h * 4;
     const size_t nv12_size = (size_t)enc_w * (size_t)enc_h * 3 / 2;
     uint8_t *bgra_buf = (uint8_t *)malloc(bgra_size);
     uint8_t *nv12_buf = (uint8_t *)malloc(nv12_size);
-    if (!bgra_buf || !nv12_buf) {
+    uint8_t *send_buf = (uint8_t *)malloc(512 * 1024);
+    size_t send_cap = 512 * 1024;
+    if (!bgra_buf || !nv12_buf || !send_buf) {
         free(bgra_buf);
         free(nv12_buf);
+        free(send_buf);
         safe_release(&codec_api);
         safe_release(&mft);
         safe_release(&dupl);
@@ -293,7 +386,7 @@ static void win_capture_loop(PaneHopWinSession *s) {
         if (use_dxgi && dupl != nullptr) {
             IDXGIResource *res = nullptr;
             DXGI_OUTDUPL_FRAME_INFO info;
-            HRESULT hr = dupl->AcquireNextFrame(33, &info, &res);
+            HRESULT hr = dupl->AcquireNextFrame(16, &info, &res);
             if (SUCCEEDED(hr) && res != nullptr) {
                 ID3D11Texture2D *tex = nullptr;
                 if (SUCCEEDED(res->QueryInterface(IID_PPV_ARGS(&tex)))) {
@@ -359,8 +452,8 @@ static void win_capture_loop(PaneHopWinSession *s) {
             safe_release(&in_buf);
             safe_release(&in_sample);
 
-            // Drain encoded H.264 Annex-B samples
-            for (;;) {
+            // Drain encoded H.264 Annex-B samples, properly handling MF_E_TRANSFORM_STREAM_CHANGE.
+            for (int attempts = 0; attempts < 8; attempts++) {
                 MFT_OUTPUT_STREAM_INFO osi;
                 ZeroMemory(&osi, sizeof(osi));
                 mft->GetOutputStreamInfo(0, &osi);
@@ -373,13 +466,27 @@ static void win_capture_loop(PaneHopWinSession *s) {
                 bool alloc_by_us = (osi.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES)) == 0;
                 if (alloc_by_us) {
                     MFCreateSample(&out_sample);
-                    MFCreateMemoryBuffer(osi.cbSize > 0 ? osi.cbSize : 262144, &out_buf);
+                    DWORD sz = osi.cbSize > 0 ? osi.cbSize : 524288;
+                    MFCreateMemoryBuffer(sz, &out_buf);
                     out_sample->AddBuffer(out_buf);
                     odb.pSample = out_sample;
                 }
 
                 DWORD status = 0;
                 HRESULT hr = mft->ProcessOutput(0, 1, &odb, &status);
+                if (hr == MF_E_TRANSFORM_STREAM_CHANGE) {
+                    safe_release(&out_buf);
+                    safe_release(&out_sample);
+                    if (odb.pEvents) odb.pEvents->Release();
+
+                    IMFMediaType *new_mt = nullptr;
+                    if (SUCCEEDED(mft->GetOutputAvailableType(0, 0, &new_mt)) && new_mt != nullptr) {
+                        mft->SetOutputType(0, new_mt, 0);
+                        safe_release(&new_mt);
+                        extract_seq_header_from_mft(mft, &sps_pps);
+                    }
+                    continue;
+                }
                 if (hr == MF_E_TRANSFORM_NEED_MORE_INPUT || FAILED(hr)) {
                     safe_release(&out_buf);
                     safe_release(&out_sample);
@@ -395,8 +502,33 @@ static void win_capture_loop(PaneHopWinSession *s) {
                         if (SUCCEEDED(contig->Lock(&data, nullptr, &len)) && len > 0) {
                             UINT32 clean_point = 0;
                             odb.pSample->GetUINT32(MFSampleExtension_CleanPoint, &clean_point);
+
+                            bool has_sps = false;
+                            bool has_idr = false;
+                            inspect_annexb(data, (size_t)len, &sps_pps, &has_sps, &has_idr);
+                            bool is_key = (clean_point != 0) || has_idr;
+
                             if (s->callback) {
-                                s->callback(s->user_ctx, data, (int)len, clean_point ? 1 : 0, frame_dur_ns);
+                                // Ensure every keyframe carries SPS/PPS so browsers decode frame 1 immediately.
+                                if (is_key && !has_sps && sps_pps.len > 0) {
+                                    size_t total = sps_pps.len + (size_t)len;
+                                    if (total > send_cap) {
+                                        uint8_t *grown = (uint8_t *)realloc(send_buf, total);
+                                        if (grown) {
+                                            send_buf = grown;
+                                            send_cap = total;
+                                        }
+                                    }
+                                    if (total <= send_cap) {
+                                        memcpy(send_buf, sps_pps.data, sps_pps.len);
+                                        memcpy(send_buf + sps_pps.len, data, (size_t)len);
+                                        s->callback(s->user_ctx, send_buf, (int)total, 1, frame_dur_ns);
+                                    } else {
+                                        s->callback(s->user_ctx, data, (int)len, 1, frame_dur_ns);
+                                    }
+                                } else {
+                                    s->callback(s->user_ctx, data, (int)len, is_key ? 1 : 0, frame_dur_ns);
+                                }
                             }
                             contig->Unlock();
                         }
@@ -421,6 +553,7 @@ static void win_capture_loop(PaneHopWinSession *s) {
 
     free(bgra_buf);
     free(nv12_buf);
+    free(send_buf);
     safe_release(&codec_api);
     safe_release(&mft);
     safe_release(&staging);
@@ -437,8 +570,11 @@ static DWORD WINAPI win_capture_thread_proc(LPVOID param) {
 }
 
 void *panehop_win_start(int fps, int bitrate_kbps, int max_width, int max_height, panehop_win_frame_cb cb, void *user_ctx, char **err_out) {
+    // Enable DPI awareness so GetSystemMetrics / BitBlt capture the full physical desktop on 125%/150% displays.
+    SetProcessDPIAware();
+
     if (fps <= 0) fps = 30;
-    if (bitrate_kbps <= 0) bitrate_kbps = 2500;
+    if (bitrate_kbps <= 0) bitrate_kbps = 3500;
     if (max_width <= 0) max_width = 1920;
     if (max_height <= 0) max_height = 1080;
 
