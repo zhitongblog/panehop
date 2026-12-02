@@ -15,7 +15,17 @@ export const SettingsModal: React.FC<Props> = ({ config, onSave, onClose }) => {
     e.preventDefault();
     setSaving(true);
     try {
-      await onSave(draft);
+      await onSave({
+        ...draft,
+        signaling_url: (draft.signaling_url || "").trim(),
+        access_key: (draft.access_key || "").trim(),
+        custom_turn_url: (draft.custom_turn_url || "").trim(),
+        custom_turn_user: (draft.custom_turn_user || "").trim(),
+        custom_turn_pass: (draft.custom_turn_pass || "").trim(),
+        cf_turn_key_id: (draft.cf_turn_key_id || "").trim(),
+        cf_turn_api_token: (draft.cf_turn_api_token || "").trim(),
+        fixed_pin: (draft.fixed_pin || "").trim(),
+      });
       onClose();
     } finally {
       setSaving(false);

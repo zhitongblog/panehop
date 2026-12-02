@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"github.com/panehop/panehop/internal/protocol"
@@ -64,6 +65,28 @@ func DefaultConfigPath() (string, error) {
 	return filepath.Join(dir, "PaneHop", "config.json"), nil
 }
 
+func sanitizeConfig(cfg AppConfig) AppConfig {
+	cfg.DeviceID = protocol.NormalizeRoomID(cfg.DeviceID)
+	cfg.SignalingURL = strings.TrimSpace(cfg.SignalingURL)
+	cfg.AccessKey = strings.TrimSpace(cfg.AccessKey)
+	cfg.CustomTURNURL = strings.TrimSpace(cfg.CustomTURNURL)
+	cfg.CustomTURNUser = strings.TrimSpace(cfg.CustomTURNUser)
+	cfg.CustomTURNPass = strings.TrimSpace(cfg.CustomTURNPass)
+	cfg.CFTurnKeyID = strings.TrimSpace(cfg.CFTurnKeyID)
+	cfg.CFTurnAPIToken = strings.TrimSpace(cfg.CFTurnAPIToken)
+	cfg.FixedPIN = strings.TrimSpace(cfg.FixedPIN)
+	if cfg.LocalPort <= 0 {
+		cfg.LocalPort = 8080
+	}
+	if cfg.TargetFPS <= 0 {
+		cfg.TargetFPS = 30
+	}
+	if cfg.BitrateKbps <= 0 {
+		cfg.BitrateKbps = 4500
+	}
+	return cfg
+}
+
 // OpenStore loads existing configuration or initializes a new one.
 func OpenStore(path string) (*Store, error) {
 	if path == "" {
@@ -83,17 +106,9 @@ func OpenStore(path string) (*Store, error) {
 	if err == nil {
 		var loaded AppConfig
 		if jsonErr := json.Unmarshal(data, &loaded); jsonErr == nil {
-			if protocol.NormalizeRoomID(loaded.DeviceID) == "" {
+			loaded = sanitizeConfig(loaded)
+			if loaded.DeviceID == "" {
 				loaded.DeviceID = protocol.GenerateDeviceID()
-			}
-			if loaded.LocalPort <= 0 {
-				loaded.LocalPort = 8080
-			}
-			if loaded.TargetFPS <= 0 {
-				loaded.TargetFPS = 30
-			}
-			if loaded.BitrateKbps <= 0 {
-				loaded.BitrateKbps = 2500
 			}
 			s.cfg = loaded
 			return s, nil
@@ -117,20 +132,12 @@ func (s *Store) Save(cfg AppConfig) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if protocol.NormalizeRoomID(cfg.DeviceID) == "" {
+	cfg = sanitizeConfig(cfg)
+	if cfg.DeviceID == "" {
 		cfg.DeviceID = s.cfg.DeviceID
 		if cfg.DeviceID == "" {
 			cfg.DeviceID = protocol.GenerateDeviceID()
 		}
-	}
-	if cfg.LocalPort <= 0 {
-		cfg.LocalPort = 8080
-	}
-	if cfg.TargetFPS <= 0 {
-		cfg.TargetFPS = 30
-	}
-	if cfg.BitrateKbps <= 0 {
-		cfg.BitrateKbps = 2500
 	}
 
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
