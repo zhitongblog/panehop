@@ -16,6 +16,7 @@ import {
 } from "./lib/history";
 import { formatRoomId, RemoteSession, type StreamStats } from "./lib/webrtc";
 import { ConnectCard } from "./components/ConnectCard";
+import { DeviceListCard } from "./components/DeviceListCard";
 import { GuideSection } from "./components/GuideSection";
 import { HostCard } from "./components/HostCard";
 import { RemoteStage } from "./components/RemoteStage";
@@ -33,6 +34,7 @@ export default function App() {
   const desktop = isDesktopApp();
   const [hostState, setHostState] = useState<HostState | null>(null);
   const [recentPeers, setRecentPeers] = useState<RecentPeer[]>(() => loadLocalRecentPeers());
+  const [prefillRoomId, setPrefillRoomId] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [webTab, setWebTab] = useState<"connect" | "guide">("connect");
 
@@ -85,10 +87,31 @@ export default function App() {
     await api.OpenPrivacySettings(kind);
   };
 
-  const handleRenamePeer = async (roomId: string, newName: string) => {
-    const next = renameRecentPeer(recentPeers, roomId, newName);
+  const handleSavePeer = async (entry: { roomId: string; name: string; pin: string }) => {
+    const withEntry = upsertRecentPeer(recentPeers, {
+      roomId: entry.roomId,
+      pin: entry.pin,
+      rememberPin: Boolean(entry.pin),
+      signalingUrl: hostState?.signaling_url || defaultBrowserSignalingURL(),
+      accessKey: hostState?.config.access_key || "",
+    });
+    const next = entry.name ? renameRecentPeer(withEntry, entry.roomId, entry.name) : withEntry;
     setRecentPeers(next);
     await persistRecentPeers(next);
+  };
+
+  const handleQuickConnect = (peer: RecentPeer) => {
+    if (!peer.pin) {
+      setPrefillRoomId(peer.room_id);
+      return;
+    }
+    void handleConnect({
+      roomId: peer.room_id,
+      pin: peer.pin,
+      signalingUrl: (peer.signaling_url || activeSignalingUrl).trim(),
+      accessKey: (peer.access_key || hostState?.config.access_key || "").trim(),
+      rememberPin: true,
+    });
   };
 
   const handleRemovePeer = async (roomId: string) => {
@@ -230,24 +253,31 @@ export default function App() {
       </header>
 
       {desktop && hostState ? (
-        <main className="grid-two">
-          <HostCard
-            state={hostState}
-            onRefreshPin={handleRefreshPin}
-            onOpenPermission={handleOpenPermission}
-            onRefreshPermissions={pollHostState}
-          />
-          <ConnectCard
-            defaultSignalingUrl={activeSignalingUrl}
-            defaultAccessKey={hostState.config.access_key}
-            showSignalingInput={false}
+        <main>
+          <div className="grid-two">
+            <HostCard
+              state={hostState}
+              onRefreshPin={handleRefreshPin}
+              onOpenPermission={handleOpenPermission}
+              onRefreshPermissions={pollHostState}
+            />
+            <ConnectCard
+              defaultSignalingUrl={activeSignalingUrl}
+              defaultAccessKey={hostState.config.access_key}
+              prefillRoomId={prefillRoomId}
+              showSignalingInput={false}
+              connecting={connecting}
+              statusText={statusText}
+              errorText={errorText}
+              onConnect={handleConnect}
+            />
+          </div>
+          <DeviceListCard
+            peers={recentPeers}
             connecting={connecting}
-            statusText={statusText}
-            errorText={errorText}
-            recentPeers={recentPeers}
-            onRenamePeer={handleRenamePeer}
+            onQuickConnect={handleQuickConnect}
+            onSavePeer={handleSavePeer}
             onRemovePeer={handleRemovePeer}
-            onConnect={handleConnect}
           />
         </main>
       ) : webTab === "guide" ? (
@@ -259,16 +289,21 @@ export default function App() {
           <div className="grid-single">
             <ConnectCard
               defaultSignalingUrl={activeSignalingUrl}
+              prefillRoomId={prefillRoomId}
               showSignalingInput={true}
               connecting={connecting}
               statusText={statusText}
               errorText={errorText}
-              recentPeers={recentPeers}
-              onRenamePeer={handleRenamePeer}
-              onRemovePeer={handleRemovePeer}
               onConnect={handleConnect}
             />
           </div>
+          <DeviceListCard
+            peers={recentPeers}
+            connecting={connecting}
+            onQuickConnect={handleQuickConnect}
+            onSavePeer={handleSavePeer}
+            onRemovePeer={handleRemovePeer}
+          />
           <GuideSection />
         </main>
       )}

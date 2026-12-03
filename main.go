@@ -20,10 +20,10 @@ func main() {
 
 	err := wails.Run(&options.App{
 		Title:             "PaneHop — Open-Source P2P Remote Desktop",
-		Width:             960,
-		Height:            640,
+		Width:             980,
+		Height:            760,
 		MinWidth:          780,
-		MinHeight:         540,
+		MinHeight:         600,
 		HideWindowOnClose: goruntime.GOOS == "windows",
 		AssetServer: &assetserver.Options{
 			Assets: assets,
