@@ -2,7 +2,7 @@
 
 SIGN_IDENTITY ?= Developer ID Application: xiangdong li (6NQM3XP5RF)
 NOTARY_PROFILE ?= panehop-notary
-VERSION ?= 0.3.1
+VERSION ?= 0.4.0
 DMG_PATH := build/bin/PaneHop-$(VERSION)-arm64.dmg
 
 test:
