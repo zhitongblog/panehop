@@ -209,7 +209,7 @@ static bool init_mf_h264_encoder(int width, int height, int fps, int bitrate_kbp
         VARIANT gop;
         VariantInit(&gop);
         gop.vt = VT_UI4;
-        gop.ulVal = (ULONG)(fps * 2);
+        gop.ulVal = (ULONG)(fps * 10);
         codec_api->SetValue(&CODECAPI_AVEncMPVGOPSize, &gop);
 
         VARIANT bframes;

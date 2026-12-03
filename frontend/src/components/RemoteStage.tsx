@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { mapVideoCoordinates } from "../lib/input";
 import type { RemoteSession, StreamStats } from "../lib/webrtc";
 import { StatsHUD } from "./StatsHUD";
@@ -21,8 +21,10 @@ export const RemoteStage: React.FC<Props> = ({
   const rootRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const lastMoveTs = useRef(0);
+  const [videoReady, setVideoReady] = useState(false);
 
   useEffect(() => {
+    setVideoReady(false);
     const v = videoRef.current;
     if (v && stream) {
       v.srcObject = stream;
@@ -100,12 +102,25 @@ export const RemoteStage: React.FC<Props> = ({
         onFullscreen={toggleFullscreen}
         onDisconnect={onDisconnect}
       />
+      {!videoReady && (
+        <div className="stage-loading">
+          <div className="stage-spinner" />
+          <div className="stage-loading-title">
+            {stats.connectionType === "CONNECTING"
+              ? "正在建立加密通道（P2P / TURN 中转）..."
+              : "通道已连通，正在等待首帧画面..."}
+          </div>
+          <div className="stage-loading-sub">目标设备 {roomId}</div>
+        </div>
+      )}
       <video
         ref={videoRef}
         className="stage-video"
         autoPlay
         playsInline
         muted
+        onLoadedData={() => setVideoReady(true)}
+        onPlaying={() => setVideoReady(true)}
         onContextMenu={(e) => e.preventDefault()}
         onMouseMove={handleMouseMove}
         onMouseDown={handleMouseDown}

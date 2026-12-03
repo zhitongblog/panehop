@@ -230,7 +230,12 @@ func (a *Agent) ensureCaptureStarted(parentCtx context.Context) {
 	}
 
 	go func() {
+		var frameCount int
 		for frame := range frames {
+			frameCount++
+			if frameCount == 1 {
+				log.Printf("[panehop] capture started: first H.264 frame %d bytes (keyframe=%v)", len(frame.Data), frame.IsKeyframe)
+			}
 			a.mu.Lock()
 			list := make([]*viewerSession, 0, len(a.sessions))
 			for _, s := range a.sessions {
@@ -246,6 +251,7 @@ func (a *Agent) ensureCaptureStarted(parentCtx context.Context) {
 				_ = s.WriteSample(sample)
 			}
 		}
+		log.Printf("[panehop] capture loop ended after %d frames", frameCount)
 	}()
 }
 

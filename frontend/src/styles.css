@@ -368,6 +368,44 @@ body,
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
+.stage-loading {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  background: radial-gradient(circle at center, rgba(24, 30, 44, 0.92), rgba(7, 10, 16, 0.98));
+  z-index: 10;
+  pointer-events: none;
+}
+
+.stage-spinner {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 3px solid rgba(255, 175, 80, 0.22);
+  border-top-color: #ffaf50;
+  animation: panehop-spin 0.85s linear infinite;
+}
+
+@keyframes panehop-spin {
+  to { transform: rotate(360deg); }
+}
+
+.stage-loading-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: #f4f6fb;
+}
+
+.stage-loading-sub {
+  font-size: 12px;
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
 /* Modal */
 .modal-backdrop {
   position: fixed;

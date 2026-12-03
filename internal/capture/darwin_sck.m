@@ -17,6 +17,10 @@
     SCStream *scStream;
     VTCompressionSessionRef vtSession;
     dispatch_queue_t sampleQueue;
+    dispatch_source_t keepaliveTimer;
+    CVPixelBufferRef lastPixelBuffer;
+    double lastEncodeTime;
+    int64_t syntheticPtsNum;
     panehop_frame_cb callback;
     void *userCtx;
     int targetFPS;
@@ -27,6 +31,7 @@
     atomic_bool stopped;
 }
 - (void)handleEncodedSample:(CMSampleBufferRef)sampleBuffer;
+- (void)encodePixelBuffer:(CVImageBufferRef)pixelBuffer pts:(CMTime)pts;
 @end
 
 static void vtOutputCallback(
@@ -124,6 +129,28 @@ static void vtOutputCallback(
     }
 }
 
+- (void)encodePixelBuffer:(CVImageBufferRef)pixelBuffer pts:(CMTime)pts {
+    if (pixelBuffer == NULL || self->vtSession == NULL || atomic_load(&self->stopped)) {
+        return;
+    }
+
+    CMTime duration = CMTimeMake(1, self->targetFPS > 0 ? self->targetFPS : 30);
+
+    CFDictionaryRef frameProps = NULL;
+    if (atomic_exchange(&self->forceKeyframe, false)) {
+        const void *keys[] = { kVTEncodeFrameOptionKey_ForceKeyFrame };
+        const void *vals[] = { kCFBooleanTrue };
+        frameProps = CFDictionaryCreate(kCFAllocatorDefault, keys, vals, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    }
+
+    self->lastEncodeTime = CFAbsoluteTimeGetCurrent();
+    VTCompressionSessionEncodeFrame(self->vtSession, pixelBuffer, pts, duration, frameProps, NULL, NULL);
+
+    if (frameProps != NULL) {
+        CFRelease(frameProps);
+    }
+}
+
 - (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer ofType:(SCStreamOutputType)type {
     (void)stream;
     if (type != SCStreamOutputTypeScreen || atomic_load(&self->stopped)) {
@@ -134,21 +161,15 @@ static void vtOutputCallback(
         return;
     }
 
-    CMTime pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer);
-    CMTime duration = CMTimeMake(1, self->targetFPS > 0 ? self->targetFPS : 30);
-
-    CFDictionaryRef frameProps = NULL;
-    if (atomic_exchange(&self->forceKeyframe, false)) {
-        const void *keys[] = { kVTEncodeFrameOptionKey_ForceKeyFrame };
-        const void *vals[] = { kCFBooleanTrue };
-        frameProps = CFDictionaryCreate(kCFAllocatorDefault, keys, vals, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    // Cache the latest frame so static screens can still satisfy instant keyframe requests & keepalive.
+    if (self->lastPixelBuffer != NULL) {
+        CFRelease(self->lastPixelBuffer);
     }
+    self->lastPixelBuffer = (CVPixelBufferRef)CFRetain(pixelBuffer);
 
-    VTCompressionSessionEncodeFrame(self->vtSession, pixelBuffer, pts, duration, frameProps, NULL, NULL);
-
-    if (frameProps != NULL) {
-        CFRelease(frameProps);
-    }
+    self->syntheticPtsNum++;
+    CMTime pts = CMTimeMake(self->syntheticPtsNum, self->targetFPS > 0 ? self->targetFPS : 30);
+    [self encodePixelBuffer:pixelBuffer pts:pts];
 }
 
 - (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
@@ -246,9 +267,17 @@ void *panehop_sck_start(int fps, int bitrate_kbps, int max_width, int max_height
 
         VTSessionSetProperty(session->vtSession, kVTCompressionPropertyKey_RealTime, kCFBooleanTrue);
         VTSessionSetProperty(session->vtSession, kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse);
-        VTSessionSetProperty(session->vtSession, kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_High_AutoLevel);
+        // Zero encoder frame delay for interactive remote desktop latency.
+        int maxFrameDelay = 0;
+        CFNumberRef maxDelayNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &maxFrameDelay);
+        VTSessionSetProperty(session->vtSession, kVTCompressionPropertyKey_MaxFrameDelayCount, maxDelayNum);
+        CFRelease(maxDelayNum);
+        // Use Baseline Profile to match WebRTC SDP (profile-level-id=42e01f) and guarantee decoding
+        // on Windows WebView2 / OpenH264 software decoders (which cannot decode High Profile CABAC).
+        VTSessionSetProperty(session->vtSession, kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_Baseline_AutoLevel);
 
-        int maxKeyInterval = fps * 2;
+        // Long GOP (10s) avoids periodic 150KB+ IDR spikes over TURN/WAN; PLI/FIR triggers instant keyframes when needed.
+        int maxKeyInterval = fps * 10;
         CFNumberRef keyIntervalNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &maxKeyInterval);
         VTSessionSetProperty(session->vtSession, kVTCompressionPropertyKey_MaxKeyFrameInterval, keyIntervalNum);
         CFRelease(keyIntervalNum);
@@ -257,6 +286,18 @@ void *panehop_sck_start(int fps, int bitrate_kbps, int max_width, int max_height
         CFNumberRef bitRateNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &bitRate);
         VTSessionSetProperty(session->vtSession, kVTCompressionPropertyKey_AverageBitRate, bitRateNum);
         CFRelease(bitRateNum);
+
+        // Hard-cap 1-second burst bitrate to 1.25x average so TURN/WAN queues never bloat.
+        int bytesPerSec = (int)((double)bitrate_kbps * 1000.0 / 8.0 * 1.25);
+        int oneSec = 1;
+        CFNumberRef bytesNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &bytesPerSec);
+        CFNumberRef secNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &oneSec);
+        const void *limitsArr[] = { bytesNum, secNum };
+        CFArrayRef dataRateLimits = CFArrayCreate(kCFAllocatorDefault, limitsArr, 2, &kCFTypeArrayCallBacks);
+        VTSessionSetProperty(session->vtSession, kVTCompressionPropertyKey_DataRateLimits, dataRateLimits);
+        CFRelease(dataRateLimits);
+        CFRelease(bytesNum);
+        CFRelease(secNum);
 
         CFNumberRef fpsNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &fps);
         VTSessionSetProperty(session->vtSession, kVTCompressionPropertyKey_ExpectedFrameRate, fpsNum);
@@ -271,7 +312,7 @@ void *panehop_sck_start(int fps, int bitrate_kbps, int max_width, int max_height
         cfg.minimumFrameInterval = CMTimeMake(1, fps);
         cfg.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
         cfg.showsCursor = YES;
-        cfg.queueDepth = 3;
+        cfg.queueDepth = 1;
 
         session->scStream = [[SCStream alloc] initWithFilter:filter configuration:cfg delegate:session];
         NSError *addOutErr = nil;
@@ -299,6 +340,26 @@ void *panehop_sck_start(int fps, int bitrate_kbps, int max_width, int max_height
             return NULL;
         }
 
+        // Static-screen keepalive timer: SCStream only emits on screen damage, so when the desktop is idle
+        // we gently re-encode the cached frame (~2fps) and immediately satisfy any pending keyframe request.
+        dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, session->sampleQueue);
+        dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC), 250 * NSEC_PER_MSEC, 50 * NSEC_PER_MSEC);
+        __weak PaneHopCaptureSession *weakSession = session;
+        dispatch_source_set_event_handler(timer, ^{
+            PaneHopCaptureSession *strong = weakSession;
+            if (strong == nil || atomic_load(&strong->stopped) || strong->lastPixelBuffer == NULL) {
+                return;
+            }
+            double now = CFAbsoluteTimeGetCurrent();
+            if (atomic_load(&strong->forceKeyframe) || (now - strong->lastEncodeTime) >= 0.5) {
+                strong->syntheticPtsNum++;
+                CMTime pts = CMTimeMake(strong->syntheticPtsNum, strong->targetFPS > 0 ? strong->targetFPS : 30);
+                [strong encodePixelBuffer:strong->lastPixelBuffer pts:pts];
+            }
+        });
+        session->keepaliveTimer = timer;
+        dispatch_resume(timer);
+
         return (__bridge_retained void *)session;
     }
 }
@@ -307,6 +368,16 @@ void panehop_sck_request_keyframe(void *handle) {
     if (handle == NULL) return;
     PaneHopCaptureSession *session = (__bridge PaneHopCaptureSession *)handle;
     atomic_store(&session->forceKeyframe, true);
+    if (session->sampleQueue != nil) {
+        dispatch_async(session->sampleQueue, ^{
+            if (atomic_load(&session->stopped) || session->lastPixelBuffer == NULL) {
+                return;
+            }
+            session->syntheticPtsNum++;
+            CMTime pts = CMTimeMake(session->syntheticPtsNum, session->targetFPS > 0 ? session->targetFPS : 30);
+            [session encodePixelBuffer:session->lastPixelBuffer pts:pts];
+        });
+    }
 }
 
 void panehop_sck_stop(void *handle) {
@@ -314,6 +385,10 @@ void panehop_sck_stop(void *handle) {
     @autoreleasepool {
         PaneHopCaptureSession *session = (__bridge_transfer PaneHopCaptureSession *)handle;
         atomic_store(&session->stopped, true);
+        if (session->keepaliveTimer != nil) {
+            dispatch_source_cancel(session->keepaliveTimer);
+            session->keepaliveTimer = nil;
+        }
         if (session->scStream != nil) {
             dispatch_semaphore_t sem = dispatch_semaphore_create(0);
             [session->scStream stopCaptureWithCompletionHandler:^(NSError * _Nullable error) {
@@ -322,6 +397,14 @@ void panehop_sck_stop(void *handle) {
             }];
             dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC));
             session->scStream = nil;
+        }
+        if (session->sampleQueue != nil) {
+            dispatch_sync(session->sampleQueue, ^{
+                if (session->lastPixelBuffer != NULL) {
+                    CFRelease(session->lastPixelBuffer);
+                    session->lastPixelBuffer = NULL;
+                }
+            });
         }
         if (session->vtSession != NULL) {
             VTCompressionSessionCompleteFrames(session->vtSession, kCMTimeInvalid);

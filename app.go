@@ -200,8 +200,8 @@ func (a *App) restartAgent() {
 		CaptureCfg: capture.Config{
 			FPS:         cfg.TargetFPS,
 			BitrateKbps: cfg.BitrateKbps,
-			MaxWidth:    2560,
-			MaxHeight:   1440,
+			MaxWidth:    1920,
+			MaxHeight:   1080,
 		},
 		ReadOnly:      cfg.ReadOnly,
 		InputInjector: inj,

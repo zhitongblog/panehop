@@ -122,12 +122,19 @@ export async function hashPin(roomId: string, pin: string): Promise<string> {
 }
 
 function wsToHttpOrigin(wsUrl: string): string {
-  return wsUrl
-    .trim()
-    .replace(/^wss:\/\//, "https://")
-    .replace(/^ws:\/\//, "http://")
-    .replace(/\/ws\/?$/, "")
-    .replace(/\/$/, "");
+  const trimmed = wsUrl.trim();
+  try {
+    const parsed = new URL(trimmed);
+    const proto = parsed.protocol === "wss:" ? "https:" : parsed.protocol === "ws:" ? "http:" : parsed.protocol;
+    return `${proto}//${parsed.host}`;
+  } catch {
+    return trimmed
+      .replace(/^wss:\/\//, "https://")
+      .replace(/^ws:\/\//, "http://")
+      .replace(/\?.*$/, "")
+      .replace(/\/ws\/?$/, "")
+      .replace(/\/$/, "");
+  }
 }
 
 function appendAccessKey(rawUrl: string, key?: string): string {
@@ -193,6 +200,18 @@ export class RemoteSession {
     this.pc = new RTCPeerConnection({ iceServers });
 
     this.pc.ontrack = (ev) => {
+      // Minimize WebRTC receiver jitter buffer for interactive remote desktop (0ms artificial playout delay).
+      const recv = ev.receiver as RTCRtpReceiver & {
+        playoutDelayHint?: number;
+        jitterBufferTarget?: number;
+      };
+      try {
+        if ("playoutDelayHint" in recv) recv.playoutDelayHint = 0;
+        if ("jitterBufferTarget" in recv) recv.jitterBufferTarget = 0;
+      } catch {
+        // Ignore on browsers that restrict playoutDelayHint
+      }
+
       if (ev.streams && ev.streams[0]) {
         this.opts.onStream(ev.streams[0]);
       } else {

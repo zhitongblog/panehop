@@ -3,7 +3,9 @@ package agent
 import (
 	"encoding/json"
 	"log"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/panehop/panehop/internal/input"
 	"github.com/panehop/panehop/internal/protocol"
@@ -12,6 +14,16 @@ import (
 	"github.com/pion/webrtc/v4"
 	"github.com/pion/webrtc/v4/pkg/media"
 )
+
+func shouldUseICEInterface(name string) bool {
+	lower := strings.ToLower(name)
+	for _, prefix := range []string{"awdl", "llw", "anpi", "bridge", "ap", "gif", "stf", "docker", "veth", "virbr", "vmnet"} {
+		if strings.HasPrefix(lower, prefix) {
+			return false
+		}
+	}
+	return true
+}
 
 type viewerSession struct {
 	peerID     string
@@ -34,7 +46,12 @@ func newViewerSession(
 	onKeyframe func(),
 	onClosed func(peerID string),
 ) (*viewerSession, error) {
-	pc, err := webrtc.NewPeerConnection(webrtc.Configuration{
+	se := webrtc.SettingEngine{}
+	se.SetInterfaceFilter(shouldUseICEInterface)
+	se.SetICETimeouts(15*time.Second, 30*time.Second, 2*time.Second)
+
+	api := webrtc.NewAPI(webrtc.WithSettingEngine(se))
+	pc, err := api.NewPeerConnection(webrtc.Configuration{
 		ICEServers: iceServers,
 	})
 	if err != nil {

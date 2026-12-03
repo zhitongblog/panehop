@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -150,13 +151,31 @@ func FetchFromSignaling(ctx context.Context, baseURL, accessKey string) ([]Serve
 	return parsed.ICEServers, nil
 }
 
-// WebSocketToHTTP converts ws:// or wss:// signaling URL to its http(s):// origin.
+// WebSocketToHTTP converts ws:// or wss:// signaling URL to its clean http(s):// origin (stripping /ws and query params).
 func WebSocketToHTTP(wsURL string) string {
 	u := strings.TrimSpace(wsURL)
+	if u == "" {
+		return ""
+	}
+	if parsed, err := url.Parse(u); err == nil && parsed.Host != "" {
+		scheme := parsed.Scheme
+		switch scheme {
+		case "wss":
+			scheme = "https"
+		case "ws":
+			scheme = "http"
+		}
+		if scheme == "http" || scheme == "https" {
+			return scheme + "://" + parsed.Host
+		}
+	}
 	if strings.HasPrefix(u, "wss://") {
 		u = "https://" + strings.TrimPrefix(u, "wss://")
 	} else if strings.HasPrefix(u, "ws://") {
 		u = "http://" + strings.TrimPrefix(u, "ws://")
+	}
+	if idx := strings.IndexByte(u, '?'); idx >= 0 {
+		u = u[:idx]
 	}
 	u = strings.TrimSuffix(u, "/ws")
 	return strings.TrimRight(u, "/")

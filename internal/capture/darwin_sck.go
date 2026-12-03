@@ -76,7 +76,7 @@ func (s *darwinSCKSource) Start(ctx context.Context, cfg Config) (<-chan Frame, 
 		cfg.MaxHeight = 1080
 	}
 
-	ch := make(chan Frame, 8)
+	ch := make(chan Frame, 2)
 	state := &darwinCallbackState{ch: ch}
 	cgoH := cgo.NewHandle(state)
 
