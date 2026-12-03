@@ -1,6 +1,9 @@
 export interface RecentPeer {
   room_id: string;
   name: string;
+  os?: "windows" | "macos" | "linux";
+  group?: string;
+  pinned?: boolean;
   pin?: string;
   signaling_url?: string;
   access_key?: string;

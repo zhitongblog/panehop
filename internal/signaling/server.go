@@ -79,6 +79,7 @@ func (s *Server) Handler(staticFS http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ws", s.HandleWS)
 	mux.HandleFunc("/api/ice-servers", s.HandleICEServers)
+	mux.HandleFunc("/api/presence", s.HandlePresence)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"ok":true,"service":"panehop-signal"}`))
@@ -116,6 +117,28 @@ func (s *Server) HandleICEServers(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"iceServers": servers,
 	})
+}
+
+// HandlePresence reports online status for a comma-separated list of device IDs.
+func (s *Server) HandlePresence(w http.ResponseWriter, r *http.Request) {
+	if !s.isAuthorized(r) {
+		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+		return
+	}
+	rawIDs := strings.Split(r.URL.Query().Get("ids"), ",")
+	online := make(map[string]bool, len(rawIDs))
+	s.mu.RLock()
+	for _, raw := range rawIDs {
+		id := protocol.NormalizeRoomID(raw)
+		if id == "" {
+			continue
+		}
+		rm, ok := s.rooms[id]
+		online[id] = ok && rm.host != nil
+	}
+	s.mu.RUnlock()
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"online": online})
 }
 
 // HandleWS upgrades and manages a single host or viewer WebSocket session.

@@ -14,6 +14,9 @@ import (
 type RecentPeer struct {
 	RoomID          string `json:"room_id"`
 	Name            string `json:"name"`
+	OS              string `json:"os,omitempty"`    // "windows" | "macos" | "linux"
+	Group           string `json:"group,omitempty"` // e.g. "办公室", "家里", "服务器"
+	Pinned          bool   `json:"pinned,omitempty"`
 	Pin             string `json:"pin,omitempty"`
 	SignalingURL    string `json:"signaling_url,omitempty"`
 	AccessKey       string `json:"access_key,omitempty"`

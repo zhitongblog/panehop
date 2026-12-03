@@ -2,7 +2,7 @@ import { desktopAPI, type RecentPeer } from "./bridge";
 import { formatRoomId, normalizeRoomId } from "./webrtc";
 
 const STORAGE_KEY = "panehop_recent_peers_v1";
-const MAX_PEERS = 20;
+const MAX_PEERS = 100;
 
 export function loadLocalRecentPeers(): RecentPeer[] {
   try {
@@ -21,7 +21,7 @@ export async function persistRecentPeers(peers: RecentPeer[]): Promise<void> {
   try {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(trimmed));
   } catch {
-    // Ignore storage quota / private mode errors
+    // Ignore storage quota errors
   }
   const api = desktopAPI();
   if (api?.SaveRecentPeers) {
@@ -37,10 +37,15 @@ export function upsertRecentPeer(
   list: RecentPeer[],
   entry: {
     roomId: string;
+    name?: string;
+    os?: "windows" | "macos" | "linux";
+    group?: string;
+    pinned?: boolean;
     pin: string;
     rememberPin: boolean;
     signalingUrl?: string;
     accessKey?: string;
+    touchTimestamp?: boolean;
   }
 ): RecentPeer[] {
   const norm = normalizeRoomId(entry.roomId);
@@ -50,28 +55,61 @@ export function upsertRecentPeer(
 
   const updated: RecentPeer = {
     room_id: formatted,
-    name: existing?.name || formatted,
-    pin: entry.rememberPin ? entry.pin : "",
+    name: entry.name?.trim() || existing?.name || formatted,
+    os: entry.os || existing?.os || "windows",
+    group: entry.group !== undefined ? entry.group.trim() : existing?.group || "",
+    pinned: entry.pinned !== undefined ? entry.pinned : existing?.pinned || false,
+    pin: entry.rememberPin ? entry.pin : existing?.pin || "",
     signaling_url: entry.signalingUrl || existing?.signaling_url || "",
     access_key: entry.accessKey || existing?.access_key || "",
-    last_connected_at: Date.now(),
+    last_connected_at: entry.touchTimestamp === false ? existing?.last_connected_at || 0 : Date.now(),
   };
 
   const rest = list.filter((p) => normalizeRoomId(p.room_id) !== norm);
   return [updated, ...rest].slice(0, MAX_PEERS);
 }
 
-export function renameRecentPeer(list: RecentPeer[], roomId: string, newName: string): RecentPeer[] {
+export function togglePinPeer(list: RecentPeer[], roomId: string): RecentPeer[] {
   const norm = normalizeRoomId(roomId);
-  const clean = newName.trim();
   return list.map((p) =>
-    normalizeRoomId(p.room_id) === norm
-      ? { ...p, name: clean || formatRoomId(norm) }
-      : p
+    normalizeRoomId(p.room_id) === norm ? { ...p, pinned: !p.pinned } : p
   );
 }
 
 export function removeRecentPeer(list: RecentPeer[], roomId: string): RecentPeer[] {
   const norm = normalizeRoomId(roomId);
   return list.filter((p) => normalizeRoomId(p.room_id) !== norm);
+}
+
+function wsToHttpOrigin(wsUrl: string): string {
+  return wsUrl
+    .trim()
+    .replace(/^wss:\/\//, "https://")
+    .replace(/^ws:\/\//, "http://")
+    .replace(/\/ws\/?$/, "")
+    .replace(/\/$/, "");
+}
+
+export async function fetchDevicePresence(
+  signalingUrl: string,
+  accessKey: string,
+  roomIds: string[]
+): Promise<Record<string, boolean>> {
+  const cleaned = roomIds.map((id) => normalizeRoomId(id)).filter(Boolean);
+  if (!signalingUrl || cleaned.length === 0) return {};
+
+  try {
+    const origin = wsToHttpOrigin(signalingUrl);
+    const url = new URL(`${origin}/api/presence`);
+    url.searchParams.set("ids", cleaned.join(","));
+    if (accessKey.trim()) {
+      url.searchParams.set("key", accessKey.trim());
+    }
+    const resp = await fetch(url.toString());
+    if (!resp.ok) return {};
+    const data = (await resp.json()) as { online?: Record<string, boolean> };
+    return data.online ?? {};
+  } catch {
+    return {};
+  }
 }

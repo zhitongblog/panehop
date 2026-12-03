@@ -71,6 +71,18 @@ export default {
       return handleIceServers(env);
     }
 
+    if (url.pathname === "/api/presence") {
+      if (!isAuthorized(request, env)) {
+        return Response.json(
+          { error: "unauthorized: invalid or missing access key" },
+          { status: 401, headers: CORS_HEADERS }
+        );
+      }
+      const id = env.ROOMS.idFromName("global-hub");
+      const stub = env.ROOMS.get(id);
+      return stub.fetch(request);
+    }
+
     if (url.pathname === "/ws") {
       if (!isAuthorized(request, env)) {
         return new Response("Unauthorized: invalid or missing access key", {
@@ -132,6 +144,20 @@ async function handleIceServers(env: Env): Promise<Response> {
 
 export class PaneHopRoomHub extends DurableObject<Env> {
   async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    if (url.pathname === "/api/presence") {
+      const idsParam = url.searchParams.get("ids") ?? "";
+      const ids = idsParam
+        .split(",")
+        .map((s) => normalizeRoomId(s))
+        .filter(Boolean);
+      const online: Record<string, boolean> = {};
+      for (const id of ids) {
+        online[id] = Boolean(this.findHost(id));
+      }
+      return Response.json({ online }, { headers: CORS_HEADERS });
+    }
+
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
 
