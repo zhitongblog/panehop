@@ -22,8 +22,12 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
+// AppVersion is the current PaneHop desktop application version shown in the UI.
+var AppVersion = "0.4.3"
+
 // HostState is returned to the Wails desktop frontend.
 type HostState struct {
+	Version         string                 `json:"version"`
 	DeviceID        string                 `json:"device_id"`
 	PIN             string                 `json:"pin"`
 	Connected       bool                   `json:"connected"`
@@ -229,6 +233,7 @@ func (a *App) GetHostState() HostState {
 	}
 
 	return HostState{
+		Version:         AppVersion,
 		DeviceID:        protocol.FormatRoomID(cfg.DeviceID),
 		PIN:             a.pin,
 		Connected:       a.status.Connected,

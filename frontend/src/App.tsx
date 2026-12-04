@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
+  APP_VERSION,
   defaultBrowserSignalingURL,
   desktopAPI,
   isDesktopApp,
@@ -256,7 +257,10 @@ export default function App() {
         <div className="brand">
           <img src="/logo.png" alt="PaneHop" className="brand-icon" style={{ objectFit: "cover" }} />
           <div>
-            <h1>PaneHop</h1>
+            <div className="brand-title-row">
+              <h1>PaneHop</h1>
+              <span className="version-badge">v{hostState?.version || APP_VERSION}</span>
+            </div>
             <span>开源免费 · 多设备管理 · P2P/IPv6 优先</span>
           </div>
         </div>

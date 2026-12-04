@@ -35,7 +35,10 @@ export interface PermissionStatus {
   platform: string;
 }
 
+export const APP_VERSION = "0.4.3";
+
 export interface HostState {
+  version?: string;
   device_id: string;
   pin: string;
   connected: boolean;
