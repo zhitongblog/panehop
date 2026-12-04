@@ -22,6 +22,7 @@ export const RemoteStage: React.FC<Props> = ({
   const videoRef = useRef<HTMLVideoElement>(null);
   const lastMoveTs = useRef(0);
   const [videoReady, setVideoReady] = useState(false);
+  const [privacyScreen, setPrivacyScreen] = useState(false);
 
   useEffect(() => {
     setVideoReady(false);
@@ -98,6 +99,12 @@ export const RemoteStage: React.FC<Props> = ({
       <StatsHUD
         roomId={roomId}
         stats={stats}
+        privacyScreen={privacyScreen}
+        onTogglePrivacy={() => {
+          const next = !privacyScreen;
+          setPrivacyScreen(next);
+          session.sendControl({ t: "privacy_screen", enabled: next });
+        }}
         onKeyframe={() => session.requestKeyframe()}
         onFullscreen={toggleFullscreen}
         onDisconnect={onDisconnect}

@@ -18,6 +18,24 @@ interface SignalingMessage {
   error?: string;
 }
 
+interface HostMeta {
+  name?: string;
+  os?: string;
+  group?: string;
+  version?: string;
+  local_ip?: string;
+}
+
+interface StoredDevice {
+  room_id: string;
+  name: string;
+  os: string;
+  group: string;
+  version: string;
+  local_ip: string;
+  last_seen: number;
+}
+
 interface SessionMeta {
   id: string;
   role: "host" | "viewer" | "";
@@ -27,7 +45,7 @@ interface SessionMeta {
 
 const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+  "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
   "Access-Control-Allow-Headers": "Content-Type, Authorization",
 };
 
@@ -71,7 +89,7 @@ export default {
       return handleIceServers(env);
     }
 
-    if (url.pathname === "/api/presence") {
+    if (url.pathname === "/api/presence" || url.pathname === "/api/devices") {
       if (!isAuthorized(request, env)) {
         return Response.json(
           { error: "unauthorized: invalid or missing access key" },
@@ -186,6 +204,42 @@ export class PaneHopRoomHub extends DurableObject<Env> {
       return Response.json({ online }, { headers: CORS_HEADERS });
     }
 
+    if (url.pathname === "/api/devices") {
+      if (request.method === "DELETE") {
+        const roomId = normalizeRoomId(url.searchParams.get("id") ?? "");
+        if (roomId) {
+          await this.ctx.storage.delete(`dev:${roomId}`);
+        }
+        return Response.json({ ok: true }, { headers: CORS_HEADERS });
+      }
+      const entries = await this.ctx.storage.list<StoredDevice>({ prefix: "dev:" });
+      const devices: Array<StoredDevice & { online: boolean }> = [];
+      for (const dev of entries.values()) {
+        devices.push({
+          ...dev,
+          online: Boolean(this.findHost(dev.room_id)),
+        });
+      }
+      // Also include any currently online host that hasn't been persisted yet
+      for (const sock of this.ctx.getWebSockets()) {
+        const m = this.getMeta(sock);
+        if (m.role === "host" && m.roomId && !devices.some((d) => d.room_id === m.roomId)) {
+          devices.push({
+            room_id: m.roomId,
+            name: "",
+            os: "",
+            group: "",
+            version: "",
+            local_ip: "",
+            last_seen: Date.now(),
+            online: true,
+          });
+        }
+      }
+      devices.sort((a, b) => Number(b.online) - Number(a.online) || b.last_seen - a.last_seen);
+      return Response.json({ devices }, { headers: CORS_HEADERS });
+    }
+
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
 
@@ -254,6 +308,21 @@ export class PaneHopRoomHub extends DurableObject<Env> {
         meta.roomId = roomId;
         meta.pinHash = msg.pin_hash;
         this.setMeta(ws, meta);
+
+        // Persist device metadata into Durable Object storage for zero-config multi-device fleet discovery.
+        const rawMeta = (msg.payload && typeof msg.payload === "object" ? msg.payload : {}) as HostMeta;
+        const prev = await this.ctx.storage.get<StoredDevice>(`dev:${roomId}`);
+        const record: StoredDevice = {
+          room_id: roomId,
+          name: (rawMeta.name ?? prev?.name ?? "").trim(),
+          os: (rawMeta.os ?? prev?.os ?? "").trim(),
+          group: (rawMeta.group ?? prev?.group ?? "").trim(),
+          version: (rawMeta.version ?? prev?.version ?? "").trim(),
+          local_ip: (rawMeta.local_ip ?? prev?.local_ip ?? "").trim(),
+          last_seen: Date.now(),
+        };
+        await this.ctx.storage.put(`dev:${roomId}`, record);
+
         this.send(ws, { type: "registered", room_id: roomId, peer_id: meta.id });
         return;
       }

@@ -40,26 +40,39 @@ type AppConfig struct {
 	CFTurnKeyID    string `json:"cf_turn_key_id"`
 	CFTurnAPIToken string `json:"cf_turn_api_token"`
 
-	// Security & capture settings
-	FixedPIN    string       `json:"fixed_pin"`   // Optional fixed unattended access password (persists across reboots)
-	AutoStart   bool         `json:"auto_start"`  // Launch PaneHop automatically at login
-	ReadOnly    bool         `json:"read_only"`
-	TargetFPS   int          `json:"target_fps"`
-	BitrateKbps int          `json:"bitrate_kbps"`
-	RecentPeers []RecentPeer `json:"recent_peers,omitempty"`
+	// Device identity in private fleet mesh
+	DeviceName  string `json:"device_name"`  // Friendly machine name (defaults to hostname)
+	DeviceGroup string `json:"device_group"` // Fleet group tag (e.g. "办公室", "家里")
+
+	// Security, screen & capture settings
+	FixedPIN         string       `json:"fixed_pin"`         // Optional fixed unattended access password (persists across reboots)
+	AutoStart        bool         `json:"auto_start"`        // Launch PaneHop automatically at login
+	ReadOnly         bool         `json:"read_only"`
+	KeepAwake        bool         `json:"keep_awake"`        // Prevent remote sleep while connected (default true)
+	PrivacyScreen    bool         `json:"privacy_screen"`    // Auto-enable privacy blank screen while controlled (default false)
+	DisconnectAction string       `json:"disconnect_action"` // "keep" (default) | "lock" | "sleep_display"
+	TargetFPS        int          `json:"target_fps"`
+	BitrateKbps      int          `json:"bitrate_kbps"`
+	RecentPeers      []RecentPeer `json:"recent_peers,omitempty"`
 }
 
 // DefaultConfig returns sensible, privacy-safe out-of-the-box settings for open-source users.
 func DefaultConfig() AppConfig {
+	host, _ := os.Hostname()
 	return AppConfig{
-		DeviceID:     protocol.GenerateDeviceID(),
-		SignalingURL: "",
-		AccessKey:    "",
-		LocalPort:    8080,
-		UseLocalMode: true,
-		ReadOnly:     false,
-		TargetFPS:    30,
-		BitrateKbps:  4500,
+		DeviceID:         protocol.GenerateDeviceID(),
+		DeviceName:       strings.TrimSpace(host),
+		DeviceGroup:      "默认分组",
+		SignalingURL:     "",
+		AccessKey:        "",
+		LocalPort:        8080,
+		UseLocalMode:     true,
+		ReadOnly:         false,
+		KeepAwake:        true,
+		PrivacyScreen:    false,
+		DisconnectAction: "keep",
+		TargetFPS:        30,
+		BitrateKbps:      2500,
 	}
 }
 
@@ -81,6 +94,16 @@ func DefaultConfigPath() (string, error) {
 
 func sanitizeConfig(cfg AppConfig) AppConfig {
 	cfg.DeviceID = protocol.NormalizeRoomID(cfg.DeviceID)
+	cfg.DeviceName = strings.TrimSpace(cfg.DeviceName)
+	if cfg.DeviceName == "" {
+		if h, err := os.Hostname(); err == nil {
+			cfg.DeviceName = strings.TrimSpace(h)
+		}
+	}
+	cfg.DeviceGroup = strings.TrimSpace(cfg.DeviceGroup)
+	if cfg.DeviceGroup == "" {
+		cfg.DeviceGroup = "默认分组"
+	}
 	cfg.SignalingURL = strings.TrimSpace(cfg.SignalingURL)
 	cfg.AccessKey = strings.TrimSpace(cfg.AccessKey)
 	cfg.CustomTURNURL = strings.TrimSpace(cfg.CustomTURNURL)
@@ -89,6 +112,11 @@ func sanitizeConfig(cfg AppConfig) AppConfig {
 	cfg.CFTurnKeyID = strings.TrimSpace(cfg.CFTurnKeyID)
 	cfg.CFTurnAPIToken = strings.TrimSpace(cfg.CFTurnAPIToken)
 	cfg.FixedPIN = strings.TrimSpace(cfg.FixedPIN)
+	switch cfg.DisconnectAction {
+	case "keep", "lock", "sleep_display":
+	default:
+		cfg.DisconnectAction = "keep"
+	}
 	if cfg.LocalPort <= 0 {
 		cfg.LocalPort = 8080
 	}
@@ -96,7 +124,7 @@ func sanitizeConfig(cfg AppConfig) AppConfig {
 		cfg.TargetFPS = 30
 	}
 	if cfg.BitrateKbps <= 0 {
-		cfg.BitrateKbps = 4500
+		cfg.BitrateKbps = 2500
 	}
 	return cfg
 }

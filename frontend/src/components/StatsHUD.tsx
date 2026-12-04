@@ -4,6 +4,8 @@ import type { StreamStats } from "../lib/webrtc";
 interface Props {
   roomId: string;
   stats: StreamStats;
+  privacyScreen: boolean;
+  onTogglePrivacy: () => void;
   onKeyframe: () => void;
   onFullscreen: () => void;
   onDisconnect: () => void;
@@ -12,6 +14,8 @@ interface Props {
 export const StatsHUD: React.FC<Props> = ({
   roomId,
   stats,
+  privacyScreen,
+  onTogglePrivacy,
   onKeyframe,
   onFullscreen,
   onDisconnect,
@@ -58,6 +62,14 @@ export const StatsHUD: React.FC<Props> = ({
           <span className="hud-metric">{stats.rttMs} ms</span>
           <span className="hud-metric">{stats.fps} fps</span>
           <span className="hud-metric">{stats.bitrateMbps} Mbps</span>
+          <button
+            className={`btn ${privacyScreen ? "btn-primary" : ""}`}
+            style={{ padding: "4px 9px" }}
+            onClick={onTogglePrivacy}
+            title="开启/关闭远端物理屏幕黑屏防窥（不影响远控画面）"
+          >
+            {privacyScreen ? "隐私屏:开" : "隐私屏"}
+          </button>
           <button className="btn" style={{ padding: "4px 9px" }} onClick={onKeyframe}>
             刷新画面
           </button>

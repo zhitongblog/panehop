@@ -11,6 +11,7 @@ import (
 	"github.com/panehop/panehop/internal/ice"
 	"github.com/panehop/panehop/internal/input"
 	"github.com/panehop/panehop/internal/protocol"
+	"github.com/panehop/panehop/internal/screen"
 	"github.com/panehop/panehop/internal/signaling"
 	"github.com/pion/webrtc/v4/pkg/media"
 )
@@ -26,12 +27,16 @@ type StatusSnapshot struct {
 
 // Options configures a PaneHop host agent.
 type Options struct {
-	DeviceID     string
-	PIN          string
-	SignalingURL string
-	ICEOptions   ice.Options
-	CaptureCfg   capture.Config
-	ReadOnly     bool
+	DeviceID         string
+	PIN              string
+	SignalingURL     string
+	HostMeta         protocol.HostMeta
+	ICEOptions       ice.Options
+	CaptureCfg       capture.Config
+	ReadOnly         bool
+	KeepAwake        bool
+	PrivacyScreen    bool
+	DisconnectAction string // "keep" (default) | "lock" | "sleep_display"
 
 	// Optional dependency overrides (used by tests or custom backends).
 	VideoSourceFactory func() capture.VideoSource
@@ -113,10 +118,16 @@ func (a *Agent) runOnce(ctx context.Context) error {
 		a.stopAllSessions()
 	}()
 
+	var metaPayload json.RawMessage
+	if b, err := json.Marshal(a.opts.HostMeta); err == nil {
+		metaPayload = b
+	}
+
 	err = client.Send(protocol.SignalingMessage{
 		Type:    protocol.TypeHostRegister,
 		RoomID:  a.opts.DeviceID,
 		PinHash: protocol.HashPin(a.opts.DeviceID, a.opts.PIN),
+		Payload: metaPayload,
 	})
 	if err != nil {
 		return err
@@ -198,6 +209,12 @@ func (a *Agent) startViewerSession(ctx context.Context, client *signaling.Client
 	a.mu.Unlock()
 
 	if needCapture {
+		if a.opts.KeepAwake {
+			screen.SetKeepAwake(true)
+		}
+		if a.opts.PrivacyScreen {
+			screen.SetPrivacyScreen(true)
+		}
 		a.ensureCaptureStarted(ctx)
 	} else {
 		a.requestKeyframe()
@@ -290,10 +307,17 @@ func (a *Agent) removeSession(peerID string) {
 	if src != nil {
 		_ = src.Close()
 	}
+	if empty && ok {
+		screen.SetPrivacyScreen(false)
+		screen.SetKeepAwake(false)
+		screen.RunDisconnectAction(a.opts.DisconnectAction)
+	}
 	a.emitStatus()
 }
 
 func (a *Agent) stopAllSessions() {
+	screen.SetPrivacyScreen(false)
+	screen.SetKeepAwake(false)
 	a.mu.Lock()
 	list := make([]*viewerSession, 0, len(a.sessions))
 	for _, s := range a.sessions {

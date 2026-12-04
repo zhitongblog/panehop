@@ -12,6 +12,8 @@ export interface RecentPeer {
 
 export interface AppConfig {
   device_id: string;
+  device_name?: string;
+  device_group?: string;
   signaling_url: string;
   access_key: string;
   local_port: number;
@@ -24,6 +26,9 @@ export interface AppConfig {
   fixed_pin: string;
   auto_start: boolean;
   read_only: boolean;
+  keep_awake?: boolean;
+  privacy_screen?: boolean;
+  disconnect_action?: "keep" | "lock" | "sleep_display";
   target_fps: number;
   bitrate_kbps: number;
   recent_peers?: RecentPeer[];
@@ -35,7 +40,7 @@ export interface PermissionStatus {
   platform: string;
 }
 
-export const APP_VERSION = "0.4.4";
+export const APP_VERSION = "0.5.0";
 
 export interface HostState {
   version?: string;
@@ -55,6 +60,8 @@ interface WailsAppAPI {
   RefreshPIN(): Promise<HostState>;
   SaveConfig(cfg: AppConfig): Promise<HostState>;
   SaveRecentPeers(peers: RecentPeer[]): Promise<HostState>;
+  ExportJoinLink(): Promise<string>;
+  ApplyJoinLink(raw: string): Promise<HostState>;
   OpenPrivacySettings(kind: string): Promise<void>;
   CheckPermissions(): Promise<PermissionStatus>;
 }

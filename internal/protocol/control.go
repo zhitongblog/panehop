@@ -12,6 +12,7 @@ const (
 	ControlKeyUp           ControlType = "key_up"
 	ControlRequestKeyframe ControlType = "request_keyframe"
 	ControlClipboardSet    ControlType = "clipboard_set"
+	ControlPrivacyScreen   ControlType = "privacy_screen"
 	ControlPing            ControlType = "ping"
 	ControlPong            ControlType = "pong"
 )
@@ -50,4 +51,7 @@ type ControlMessage struct {
 
 	// Client timestamp (ms) echoed back in pong for RTT checks.
 	Timestamp int64 `json:"ts,omitempty"`
+
+	// Optional boolean flag for toggle controls such as privacy_screen.
+	Enabled bool `json:"enabled,omitempty"`
 }

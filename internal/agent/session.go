@@ -9,6 +9,7 @@ import (
 
 	"github.com/panehop/panehop/internal/input"
 	"github.com/panehop/panehop/internal/protocol"
+	"github.com/panehop/panehop/internal/screen"
 	"github.com/panehop/panehop/internal/signaling"
 	"github.com/pion/rtcp"
 	"github.com/pion/webrtc/v4"
@@ -135,6 +136,10 @@ func newViewerSession(
 		case protocol.ControlRequestKeyframe:
 			if onKeyframe != nil {
 				onKeyframe()
+			}
+		case protocol.ControlPrivacyScreen:
+			if !readOnly {
+				screen.SetPrivacyScreen(ctrl.Enabled)
 			}
 		default:
 			if !readOnly && injector != nil {

@@ -38,6 +38,15 @@ type SignalingMessage struct {
 	Error    string          `json:"error,omitempty"`
 }
 
+// HostMeta carries optional device metadata reported during host_register for automatic fleet discovery.
+type HostMeta struct {
+	Name    string `json:"name,omitempty"`
+	OS      string `json:"os,omitempty"`      // "windows" | "macos" | "linux"
+	Group   string `json:"group,omitempty"`   // e.g. "办公室", "家里"
+	Version string `json:"version,omitempty"` // e.g. "0.5.0"
+	LocalIP string `json:"local_ip,omitempty"`
+}
+
 // SDPPayload carries WebRTC session descriptions.
 type SDPPayload struct {
 	Type string `json:"type"`

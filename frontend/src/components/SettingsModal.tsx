@@ -1,15 +1,62 @@
 import React, { useState } from "react";
-import type { AppConfig } from "../lib/bridge";
+import { desktopAPI, type AppConfig, type HostState } from "../lib/bridge";
 
 interface Props {
   config: AppConfig;
   onSave: (cfg: AppConfig) => Promise<void>;
+  onImported?: (st: HostState) => void;
   onClose: () => void;
 }
 
-export const SettingsModal: React.FC<Props> = ({ config, onSave, onClose }) => {
-  const [draft, setDraft] = useState<AppConfig>({ ...config });
+export const SettingsModal: React.FC<Props> = ({ config, onSave, onImported, onClose }) => {
+  const [draft, setDraft] = useState<AppConfig>({
+    keep_awake: true,
+    privacy_screen: false,
+    disconnect_action: "keep",
+    ...config,
+  });
   const [saving, setSaving] = useState(false);
+  const [joinInput, setJoinInput] = useState("");
+  const [joinFeedback, setJoinFeedback] = useState("");
+
+  const handleCopyJoinLink = async () => {
+    const api = desktopAPI();
+    if (!api?.ExportJoinLink) return;
+    const link = await api.ExportJoinLink();
+    if (!link) {
+      setJoinFeedback("请先关闭本地模式并保存公网信令地址后再生成入网码");
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(link);
+      setJoinFeedback("已复制一键入网码！在新机器的设置里粘贴即可自动入网");
+    } catch {
+      setJoinFeedback(link);
+    }
+  };
+
+  const handleApplyJoinLink = async () => {
+    const api = desktopAPI();
+    if (!api?.ApplyJoinLink || !joinInput.trim()) return;
+    setSaving(true);
+    setJoinFeedback("");
+    try {
+      const st = await api.ApplyJoinLink(joinInput.trim());
+      setDraft({
+        keep_awake: true,
+        privacy_screen: false,
+        disconnect_action: "keep",
+        ...st.config,
+      });
+      setJoinInput("");
+      setJoinFeedback("入网成功！已自动同步私有设备网配置");
+      onImported?.(st);
+    } catch (err) {
+      setJoinFeedback(String(err));
+    } finally {
+      setSaving(false);
+    }
+  };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -17,6 +64,8 @@ export const SettingsModal: React.FC<Props> = ({ config, onSave, onClose }) => {
     try {
       await onSave({
         ...draft,
+        device_name: (draft.device_name || "").trim(),
+        device_group: (draft.device_group || "").trim() || "默认分组",
         signaling_url: (draft.signaling_url || "").trim(),
         access_key: (draft.access_key || "").trim(),
         custom_turn_url: (draft.custom_turn_url || "").trim(),
@@ -25,6 +74,9 @@ export const SettingsModal: React.FC<Props> = ({ config, onSave, onClose }) => {
         cf_turn_key_id: (draft.cf_turn_key_id || "").trim(),
         cf_turn_api_token: (draft.cf_turn_api_token || "").trim(),
         fixed_pin: (draft.fixed_pin || "").trim(),
+        keep_awake: draft.keep_awake ?? true,
+        privacy_screen: Boolean(draft.privacy_screen),
+        disconnect_action: draft.disconnect_action || "keep",
       });
       onClose();
     } finally {
@@ -43,6 +95,65 @@ export const SettingsModal: React.FC<Props> = ({ config, onSave, onClose }) => {
         </div>
 
         <form onSubmit={handleSave}>
+          <div
+            style={{
+              background: "rgba(255,175,80,0.06)",
+              border: "1px solid rgba(255,175,80,0.22)",
+              borderRadius: 10,
+              padding: "12px 14px",
+              marginBottom: 14,
+            }}
+          >
+            <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 8, color: "#ffaf50" }}>
+              私有设备网 · 多机自动组网
+            </div>
+            <div className="row" style={{ marginBottom: 8 }}>
+              <div className="field" style={{ flex: 1, marginBottom: 0 }}>
+                <label>本机名称（自动同步到其他设备列表）</label>
+                <input
+                  className="input"
+                  placeholder="例如：公司台式机 / MacBook"
+                  value={draft.device_name || ""}
+                  onChange={(e) => setDraft({ ...draft, device_name: e.target.value })}
+                />
+              </div>
+              <div className="field" style={{ flex: 1, marginBottom: 0 }}>
+                <label>所属分组</label>
+                <input
+                  className="input"
+                  placeholder="办公室 / 家里 / 服务器"
+                  value={draft.device_group || ""}
+                  onChange={(e) => setDraft({ ...draft, device_group: e.target.value })}
+                />
+              </div>
+            </div>
+            <div className="row" style={{ gap: 8, alignItems: "center" }}>
+              <button type="button" className="btn" onClick={handleCopyJoinLink}>
+                📋 复制一键入网码
+              </button>
+              <input
+                className="input"
+                style={{ flex: 1 }}
+                placeholder="新机器粘贴 panehop://join?... 一键加入"
+                value={joinInput}
+                onChange={(e) => setJoinInput(e.target.value)}
+              />
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={saving || !joinInput.trim()}
+                onClick={handleApplyJoinLink}
+              >
+                加入
+              </button>
+            </div>
+            {joinFeedback && (
+              <div style={{ fontSize: 12, color: "#ffaf50", marginTop: 6, wordBreak: "break-all" }}>
+                {joinFeedback}
+              </div>
+            )}
+          </div>
+
           <label className="checkbox-row">
             <input
               type="checkbox"
@@ -196,6 +307,48 @@ export const SettingsModal: React.FC<Props> = ({ config, onSave, onClose }) => {
             />
             只读观看模式（禁止远端操控本机鼠标键盘）
           </label>
+
+          <hr style={{ border: "none", borderTop: "1px solid var(--border)", margin: "14px 0" }} />
+
+          <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 6 }}>
+            本机屏幕与电源控制（作为被控端时）
+          </div>
+
+          <label className="checkbox-row">
+            <input
+              type="checkbox"
+              checked={draft.keep_awake ?? true}
+              onChange={(e) => setDraft({ ...draft, keep_awake: e.target.checked })}
+            />
+            远控期间保持屏幕常亮（防止被控中途自动息屏/休眠）
+          </label>
+
+          <label className="checkbox-row">
+            <input
+              type="checkbox"
+              checked={Boolean(draft.privacy_screen)}
+              onChange={(e) => setDraft({ ...draft, privacy_screen: e.target.checked })}
+            />
+            被控时默认开启隐私黑屏（物理显示器变黑防窥，远端画面不受影响）
+          </label>
+
+          <div className="field" style={{ marginTop: 8 }}>
+            <label>远控断开后屏幕行为</label>
+            <select
+              className="input"
+              value={draft.disconnect_action || "keep"}
+              onChange={(e) =>
+                setDraft({
+                  ...draft,
+                  disconnect_action: e.target.value as "keep" | "lock" | "sleep_display",
+                })
+              }
+            >
+              <option value="keep">保持原状（默认，绝不自动关闭远端屏幕）</option>
+              <option value="lock">断开后自动锁屏</option>
+              <option value="sleep_display">断开后关闭显示器</option>
+            </select>
+          </div>
 
           <div className="row" style={{ justifyContent: "flex-end", marginTop: 18 }}>
             <button type="button" className="btn" onClick={onClose}>

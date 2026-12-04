@@ -9,8 +9,11 @@ import {
   type RecentPeer,
 } from "./lib/bridge";
 import {
+  deleteFleetDevice,
   fetchDevicePresence,
+  fetchFleetDevices,
   loadLocalRecentPeers,
+  mergeFleetDevices,
   persistRecentPeers,
   removeRecentPeer,
   togglePinPeer,
@@ -76,29 +79,46 @@ export default function App() {
     return () => clearInterval(timer);
   }, [desktop, pollHostState]);
 
+  const recentPeersRef = useRef<RecentPeer[]>(recentPeers);
+  recentPeersRef.current = recentPeers;
+
   const refreshPresence = useCallback(async () => {
-    if (recentPeers.length === 0) return;
+    if (!activeSignalingUrl) return;
     setRefreshingPresence(true);
     try {
-      const map = await fetchDevicePresence(
-        activeSignalingUrl,
-        activeAccessKey,
-        recentPeers.map((p) => p.room_id)
-      );
-      setOnlineMap(map);
+      const cloudDevices = await fetchFleetDevices(activeSignalingUrl, activeAccessKey);
+      if (cloudDevices.length > 0) {
+        const { peers: merged, onlineMap: cloudOnline } = mergeFleetDevices(
+          recentPeersRef.current,
+          cloudDevices,
+          hostState?.device_id || "",
+          hostState?.config.fixed_pin || "",
+          activeSignalingUrl,
+          activeAccessKey
+        );
+        setRecentPeers(merged);
+        setOnlineMap((prev) => ({ ...prev, ...cloudOnline }));
+      } else if (recentPeersRef.current.length > 0) {
+        const map = await fetchDevicePresence(
+          activeSignalingUrl,
+          activeAccessKey,
+          recentPeersRef.current.map((p) => p.room_id)
+        );
+        setOnlineMap(map);
+      }
     } finally {
       setRefreshingPresence(false);
     }
-  }, [recentPeers, activeSignalingUrl, activeAccessKey]);
+  }, [activeSignalingUrl, activeAccessKey, hostState?.device_id, hostState?.config.fixed_pin]);
 
   useEffect(() => {
-    if (remoteStream || recentPeers.length === 0) return;
+    if (remoteStream || !activeSignalingUrl) return;
     void refreshPresence();
     const timer = window.setInterval(() => {
       void refreshPresence();
     }, 10000);
     return () => clearInterval(timer);
-  }, [remoteStream, recentPeers.length, refreshPresence]);
+  }, [remoteStream, activeSignalingUrl, refreshPresence]);
 
   const handleRefreshPin = async () => {
     const api = desktopAPI();
@@ -152,6 +172,7 @@ export default function App() {
     const next = removeRecentPeer(recentPeers, roomId);
     setRecentPeers(next);
     await persistRecentPeers(next);
+    void deleteFleetDevice(activeSignalingUrl, activeAccessKey, roomId);
   };
 
   const handleQuickConnect = (peer: RecentPeer) => {
@@ -385,6 +406,10 @@ export default function App() {
         <SettingsModal
           config={hostState.config}
           onSave={handleSaveConfig}
+          onImported={(st) => {
+            setHostState(st);
+            void refreshPresence();
+          }}
           onClose={() => setSettingsOpen(false)}
         />
       )}

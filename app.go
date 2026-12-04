@@ -2,12 +2,16 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"log"
 	"net"
 	"net/http"
 	"net/url"
+	goruntime "runtime"
+	"strings"
 	"sync"
 
 	"github.com/panehop/panehop/internal/agent"
@@ -23,7 +27,7 @@ import (
 )
 
 // AppVersion is the current PaneHop desktop application version shown in the UI.
-var AppVersion = "0.4.4"
+var AppVersion = "0.5.0"
 
 // HostState is returned to the Wails desktop frontend.
 type HostState struct {
@@ -196,19 +200,34 @@ func (a *App) restartAgent() {
 		inj = input.NewPlatformInjector()
 	}
 
+	hostOS := goruntime.GOOS
+	if hostOS == "darwin" {
+		hostOS = "macos"
+	}
+
 	ag := agent.New(agent.Options{
 		DeviceID:     cfg.DeviceID,
 		PIN:          pin,
 		SignalingURL: dialURL,
-		ICEOptions:   iceOpts,
+		HostMeta: protocol.HostMeta{
+			Name:    cfg.DeviceName,
+			OS:      hostOS,
+			Group:   cfg.DeviceGroup,
+			Version: AppVersion,
+			LocalIP: detectLANIP(),
+		},
+		ICEOptions: iceOpts,
 		CaptureCfg: capture.Config{
 			FPS:         cfg.TargetFPS,
 			BitrateKbps: cfg.BitrateKbps,
 			MaxWidth:    1920,
 			MaxHeight:   1080,
 		},
-		ReadOnly:      cfg.ReadOnly,
-		InputInjector: inj,
+		ReadOnly:         cfg.ReadOnly,
+		KeepAwake:        cfg.KeepAwake,
+		PrivacyScreen:    cfg.PrivacyScreen,
+		DisconnectAction: cfg.DisconnectAction,
+		InputInjector:    inj,
 		OnStatus: func(snap agent.StatusSnapshot) {
 			snap.SignalingURL = wsURL // never display ?key= secret on the main card
 			a.mu.Lock()
@@ -282,6 +301,79 @@ func (a *App) SaveRecentPeers(peers []config.RecentPeer) HostState {
 		_ = a.store.Save(cfg)
 	}
 	return a.GetHostState()
+}
+
+type fleetJoinPayload struct {
+	SignalingURL string `json:"s"`
+	AccessKey    string `json:"k,omitempty"`
+	DeviceGroup  string `json:"g,omitempty"`
+	FixedPIN     string `json:"p,omitempty"`
+}
+
+// ExportJoinLink generates a compact panehop://join?c=... onboarding link to enroll new devices into this private mesh.
+func (a *App) ExportJoinLink() string {
+	if a.store == nil {
+		return ""
+	}
+	cfg := a.store.Get()
+	if strings.TrimSpace(cfg.SignalingURL) == "" {
+		return ""
+	}
+	b, err := json.Marshal(fleetJoinPayload{
+		SignalingURL: cfg.SignalingURL,
+		AccessKey:    cfg.AccessKey,
+		DeviceGroup:  cfg.DeviceGroup,
+		FixedPIN:     cfg.FixedPIN,
+	})
+	if err != nil {
+		return ""
+	}
+	return "panehop://join?c=" + base64.RawURLEncoding.EncodeToString(b)
+}
+
+// ApplyJoinLink imports a panehop://join?c=... link to join an existing private fleet in one click.
+func (a *App) ApplyJoinLink(raw string) (HostState, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return a.GetHostState(), fmt.Errorf("入网码不能为空")
+	}
+
+	var encoded string
+	if strings.HasPrefix(trimmed, "panehop://") {
+		u, err := url.Parse(trimmed)
+		if err != nil {
+			return a.GetHostState(), fmt.Errorf("入网码格式无效: %w", err)
+		}
+		encoded = u.Query().Get("c")
+	} else {
+		encoded = trimmed
+	}
+
+	rawJSON, err := base64.RawURLEncoding.DecodeString(encoded)
+	if err != nil {
+		// Also accept raw JSON directly.
+		rawJSON = []byte(trimmed)
+	}
+
+	var payload fleetJoinPayload
+	if err := json.Unmarshal(rawJSON, &payload); err != nil || strings.TrimSpace(payload.SignalingURL) == "" {
+		return a.GetHostState(), fmt.Errorf("无法解析入网码，请确认完整复制了 panehop://join?... 链接")
+	}
+
+	cfg := config.DefaultConfig()
+	if a.store != nil {
+		cfg = a.store.Get()
+	}
+	cfg.UseLocalMode = false
+	cfg.SignalingURL = strings.TrimSpace(payload.SignalingURL)
+	cfg.AccessKey = strings.TrimSpace(payload.AccessKey)
+	if strings.TrimSpace(payload.DeviceGroup) != "" {
+		cfg.DeviceGroup = strings.TrimSpace(payload.DeviceGroup)
+	}
+	if strings.TrimSpace(payload.FixedPIN) != "" {
+		cfg.FixedPIN = strings.TrimSpace(payload.FixedPIN)
+	}
+	return a.SaveConfig(cfg), nil
 }
 
 // OpenPrivacySettings opens macOS Privacy Settings for Screen Recording or Accessibility.
