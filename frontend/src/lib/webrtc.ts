@@ -189,17 +189,67 @@ export class RemoteSession {
   private closed = false;
   private pendingCandidates: RTCIceCandidateInit[] = [];
   private remoteSet = false;
+  private iceServers: RTCIceServer[] = [];
+  private retriedRelay = false;
 
   constructor(private opts: ConnectOptions) {}
 
   async start(): Promise<void> {
     this.opts.onStateChange("正在获取网络路由与免费中转配置...");
-    const iceServers = await fetchIceServers(this.opts);
+    this.iceServers = await fetchIceServers(this.opts);
     if (this.closed) return;
+    await this.connectAttempt("all");
+  }
 
-    this.pc = new RTCPeerConnection({ iceServers });
+  private countTurnServers(): number {
+    return this.iceServers.filter((s) => {
+      const urls = Array.isArray(s.urls) ? s.urls : [s.urls];
+      return urls.some((u) => u.startsWith("turn:") || u.startsWith("turns:"));
+    }).length;
+  }
 
-    this.pc.ontrack = (ev) => {
+  private cleanupTransport() {
+    if (this.statsTimer !== null) {
+      clearInterval(this.statsTimer);
+      this.statsTimer = null;
+    }
+    try {
+      this.dc?.close();
+    } catch {}
+    try {
+      this.pc?.close();
+    } catch {}
+    try {
+      this.ws?.close();
+    } catch {}
+    this.dc = null;
+    this.pc = null;
+    this.ws = null;
+    this.pendingCandidates = [];
+    this.remoteSet = false;
+  }
+
+  private async connectAttempt(policy: RTCIceTransportPolicy): Promise<void> {
+    if (this.closed) return;
+    this.cleanupTransport();
+
+    const turnCount = this.countTurnServers();
+    const localCounts = { host: 0, srflx: 0, relay: 0 };
+    const remoteCounts = { host: 0, srflx: 0, relay: 0 };
+    const countCand = (candStr: string | undefined, bucket: { host: number; srflx: number; relay: number }) => {
+      if (!candStr) return;
+      if (candStr.includes(" typ relay")) bucket.relay++;
+      else if (candStr.includes(" typ srflx")) bucket.srflx++;
+      else if (candStr.includes(" typ host")) bucket.host++;
+    };
+
+    const pc = new RTCPeerConnection({
+      iceServers: this.iceServers,
+      iceTransportPolicy: policy,
+    });
+    this.pc = pc;
+
+    pc.ontrack = (ev) => {
       // Minimize WebRTC receiver jitter buffer for interactive remote desktop (0ms artificial playout delay).
       const recv = ev.receiver as RTCRtpReceiver & {
         playoutDelayHint?: number;
@@ -220,15 +270,16 @@ export class RemoteSession {
       }
     };
 
-    this.pc.ondatachannel = (ev) => {
+    pc.ondatachannel = (ev) => {
       this.dc = ev.channel;
       this.dc.onopen = () => {
         this.requestKeyframe();
       };
     };
 
-    this.pc.onicecandidate = (ev) => {
+    pc.onicecandidate = (ev) => {
       if (ev.candidate && this.ws?.readyState === WebSocket.OPEN) {
+        countCand(ev.candidate.candidate, localCounts);
         this.ws.send(
           JSON.stringify({
             type: "ice_candidate",
@@ -238,24 +289,50 @@ export class RemoteSession {
       }
     };
 
-    this.pc.onconnectionstatechange = () => {
-      const st = this.pc?.connectionState ?? "closed";
+    const handleFailure = () => {
+      if (this.closed || this.pc !== pc) return;
+      // Auto-retry once in pure relay mode when TURN is available (avoids WebKit/TURN CreatePermission 403 on private 10.x IPs).
+      if (policy === "all" && !this.retriedRelay && turnCount > 0) {
+        this.retriedRelay = true;
+        this.opts.onStateChange("直连受阻，正在自动切换纯 TURN 中转通道...");
+        void this.connectAttempt("relay");
+        return;
+      }
+      const diag = `mode=${policy} TURN=${turnCount} 本地(h:${localCounts.host}/s:${localCounts.srflx}/r:${localCounts.relay}) 远端(h:${remoteCounts.host}/s:${remoteCounts.srflx}/r:${remoteCounts.relay}) ICE=${pc.iceConnectionState}`;
+      this.opts.onError(`WebRTC 连接失败（${diag}）`);
+    };
+
+    pc.onconnectionstatechange = () => {
+      if (this.pc !== pc) return;
+      const st = pc.connectionState ?? "closed";
       if (st === "connected") {
         this.opts.onStateChange("已连接");
         this.startStatsLoop();
       } else if (st === "failed") {
-        this.opts.onError("WebRTC 连接失败（可尝试在设置中配置免费 Cloudflare TURN 中转）");
+        handleFailure();
       } else if (st === "disconnected" || st === "closed") {
         this.opts.onStateChange("连接已断开");
       }
     };
 
-    this.opts.onStateChange("正在连接信令服务器...");
+    pc.oniceconnectionstatechange = () => {
+      if (this.pc !== pc) return;
+      if (pc.iceConnectionState === "failed") {
+        handleFailure();
+      }
+    };
+
+    this.opts.onStateChange(
+      policy === "relay" ? "正在通过 Cloudflare TURN 建立加密中转..." : "正在连接信令服务器..."
+    );
     const pinHash = await hashPin(this.opts.roomId, this.opts.pin);
+    if (this.closed || this.pc !== pc) return;
+
     const ws = new WebSocket(appendAccessKey(this.opts.signalingUrl, this.opts.accessKey));
     this.ws = ws;
 
     ws.onopen = () => {
+      if (this.ws !== ws) return;
       this.opts.onStateChange("正在校验设备码与访问密码...");
       ws.send(
         JSON.stringify({
@@ -267,10 +344,12 @@ export class RemoteSession {
     };
 
     ws.onerror = () => {
+      if (this.ws !== ws) return;
       this.opts.onError(`无法连接到信令服务器: ${this.opts.signalingUrl}`);
     };
 
     ws.onmessage = async (event) => {
+      if (this.ws !== ws || this.pc !== pc) return;
       let msg: { type: string; payload?: unknown; error?: string };
       try {
         msg = JSON.parse(String(event.data));
@@ -290,32 +369,41 @@ export class RemoteSession {
         return;
       }
 
-      if (msg.type === "offer" && msg.payload && this.pc) {
-        this.opts.onStateChange("正在建立 P2P 加密通道...");
+      if (msg.type === "offer" && msg.payload && this.pc === pc) {
+        this.opts.onStateChange(
+          policy === "relay" ? "正在建立 TURN 加密中转通道..." : "正在建立 P2P 加密通道..."
+        );
         const offer = msg.payload as RTCSessionDescriptionInit;
-        await this.pc.setRemoteDescription(offer);
+        await pc.setRemoteDescription(offer);
         this.remoteSet = true;
         for (const c of this.pendingCandidates) {
-          await this.pc.addIceCandidate(c).catch(() => {});
+          await pc.addIceCandidate(c).catch(() => {});
         }
         this.pendingCandidates = [];
 
-        const answer = await this.pc.createAnswer();
-        await this.pc.setLocalDescription(answer);
-        ws.send(
-          JSON.stringify({
-            type: "answer",
-            payload: { type: answer.type, sdp: answer.sdp },
-          })
-        );
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(
+            JSON.stringify({
+              type: "answer",
+              payload: { type: answer.type, sdp: answer.sdp },
+            })
+          );
+        }
       }
 
-      if (msg.type === "ice_candidate" && msg.payload && this.pc) {
+      if (msg.type === "ice_candidate" && msg.payload && this.pc === pc) {
         const cand = msg.payload as RTCIceCandidateInit;
+        countCand(cand.candidate, remoteCounts);
+        // On pure relay retry, ignore private/host candidates so Cloudflare TURN never hits CreatePermission 403.
+        if (policy === "relay" && cand.candidate && !cand.candidate.includes(" typ relay")) {
+          return;
+        }
         if (!this.remoteSet) {
           this.pendingCandidates.push(cand);
         } else {
-          await this.pc.addIceCandidate(cand).catch(() => {});
+          await pc.addIceCandidate(cand).catch(() => {});
         }
       }
     };
@@ -386,19 +474,7 @@ export class RemoteSession {
   close() {
     if (this.closed) return;
     this.closed = true;
-    if (this.statsTimer !== null) {
-      clearInterval(this.statsTimer);
-      this.statsTimer = null;
-    }
-    try {
-      this.dc?.close();
-    } catch {}
-    try {
-      this.pc?.close();
-    } catch {}
-    try {
-      this.ws?.close();
-    } catch {}
+    this.cleanupTransport();
     this.opts.onClosed();
   }
 }

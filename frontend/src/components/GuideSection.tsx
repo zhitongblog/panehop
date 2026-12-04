@@ -36,7 +36,7 @@ export const GuideSection: React.FC = () => {
       <div className="card download-banner">
         <div className="card-header" style={{ marginBottom: 14 }}>
           <div>
-            <div className="card-title">下载桌面客户端（v0.4.3 · 版本标识 · 低延迟 TURN 穿透）</div>
+            <div className="card-title">下载桌面客户端（v0.4.4 · Windows 键鼠控制修复 · 自动 TURN 回退）</div>
             <div className="hint" style={{ marginTop: 4 }}>
               支持标准安装向导（自动建桌面与开始菜单快捷方式）、关闭窗口缩到托盘挂机、固定无人值守密码与开机自启。
             </div>
@@ -68,10 +68,10 @@ export const GuideSection: React.FC = () => {
           </a>
           <a
             className="download-item"
-            href="https://github.com/zhitongblog/panehop/releases/latest/download/PaneHop-0.4.3-arm64.dmg"
+            href="https://github.com/zhitongblog/panehop/releases/latest/download/PaneHop-0.4.4-arm64.dmg"
           >
             <div className="download-os">macOS (Apple Silicon M1–M4)</div>
-            <div className="download-desc">PaneHop-0.4.3-arm64.dmg · Apple 签名公证版</div>
+            <div className="download-desc">PaneHop-0.4.4-arm64.dmg · Apple 签名公证版</div>
           </a>
           <a
             className="download-item"

@@ -23,7 +23,7 @@ import (
 )
 
 // AppVersion is the current PaneHop desktop application version shown in the UI.
-var AppVersion = "0.4.3"
+var AppVersion = "0.4.4"
 
 // HostState is returned to the Wails desktop frontend.
 type HostState struct {

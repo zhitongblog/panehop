@@ -63,8 +63,8 @@ jobs:
         working-directory: frontend
         run: pnpm install && pnpm run build
 
-      - name: Test Windows native capture & Media Foundation H.264 encoder
-        run: go test -v ./internal/capture
+      - name: Test Windows native capture, input struct sizes & Media Foundation H.264 encoder
+        run: go test -v ./internal/capture ./internal/input
 
       - name: Build Windows Desktop App & NSIS Installer
         run: |

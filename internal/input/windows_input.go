@@ -51,19 +51,20 @@ type keybdInput struct {
 	dwExtraInfo uintptr
 }
 
-// inputUnion matches the 40-byte Win32 INPUT struct on amd64.
+// winInput and winKeyInput must match the exact 40-byte Win32 INPUT struct on amd64:
+//   DWORD type (4) + padding (4) + union (32) = 40 bytes.
+// mouseInput is 32 bytes (5*4 + 4 pad + 8 uintptr), keybdInput is 24 bytes (2+2+4+4 + 4 pad + 8 uintptr).
 type winInput struct {
 	typ uint32
 	_   uint32
 	mi  mouseInput
-	_   [8]byte
 }
 
 type winKeyInput struct {
 	typ uint32
 	_   uint32
 	ki  keybdInput
-	_   [16]byte
+	_   [8]byte
 }
 
 type windowsInjector struct{}
