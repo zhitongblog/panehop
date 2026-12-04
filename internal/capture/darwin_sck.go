@@ -23,7 +23,9 @@ import (
 )
 
 type darwinCallbackState struct {
-	ch chan Frame
+	mu     sync.Mutex
+	closed bool
+	ch     chan Frame
 }
 
 //export goPaneHopFrameCallback
@@ -44,17 +46,22 @@ func goPaneHopFrameCallback(userCtx unsafe.Pointer, data *C.uint8_t, length C.in
 		IsKeyframe: isKeyframe != 0,
 	}
 
-	select {
-	case state.ch <- frame:
-	default:
-		// Drop stale frame under backpressure to keep latency minimal.
+	state.mu.Lock()
+	if !state.closed {
+		select {
+		case state.ch <- frame:
+		default:
+			// Drop stale frame under backpressure to keep latency minimal.
+		}
 	}
+	state.mu.Unlock()
 }
 
 type darwinSCKSource struct {
 	mu      sync.Mutex
 	handle  unsafe.Pointer
 	cgoH    cgo.Handle
+	state   *darwinCallbackState
 	stopped bool
 }
 
@@ -104,13 +111,13 @@ func (s *darwinSCKSource) Start(ctx context.Context, cfg Config) (<-chan Frame, 
 	s.mu.Lock()
 	s.handle = handle
 	s.cgoH = cgoH
+	s.state = state
 	s.stopped = false
 	s.mu.Unlock()
 
 	go func() {
 		<-ctx.Done()
 		_ = s.Close()
-		close(ch)
 	}()
 
 	return ch, nil
@@ -134,9 +141,18 @@ func (s *darwinSCKSource) Close() error {
 	s.stopped = true
 	h := s.handle
 	cgoH := s.cgoH
+	state := s.state
 	s.handle = nil
+	s.cgoH = 0
+	s.state = nil
 	s.mu.Unlock()
 
+	if state != nil {
+		state.mu.Lock()
+		state.closed = true
+		close(state.ch)
+		state.mu.Unlock()
+	}
 	if h != nil {
 		C.panehop_sck_stop(h)
 	}

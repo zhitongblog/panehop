@@ -23,7 +23,9 @@ import (
 )
 
 type winCallbackState struct {
-	ch chan Frame
+	mu     sync.Mutex
+	closed bool
+	ch     chan Frame
 }
 
 //export goPaneHopWinFrameCallback
@@ -44,16 +46,21 @@ func goPaneHopWinFrameCallback(userCtx unsafe.Pointer, data *C.uint8_t, length C
 		IsKeyframe: isKeyframe != 0,
 	}
 
-	select {
-	case state.ch <- frame:
-	default:
+	state.mu.Lock()
+	if !state.closed {
+		select {
+		case state.ch <- frame:
+		default:
+		}
 	}
+	state.mu.Unlock()
 }
 
 type windowsDXGISource struct {
 	mu      sync.Mutex
 	handle  unsafe.Pointer
 	cgoH    cgo.Handle
+	state   *winCallbackState
 	stopped bool
 }
 
@@ -103,13 +110,13 @@ func (s *windowsDXGISource) Start(ctx context.Context, cfg Config) (<-chan Frame
 	s.mu.Lock()
 	s.handle = handle
 	s.cgoH = cgoH
+	s.state = state
 	s.stopped = false
 	s.mu.Unlock()
 
 	go func() {
 		<-ctx.Done()
 		_ = s.Close()
-		close(ch)
 	}()
 
 	return ch, nil
@@ -133,9 +140,18 @@ func (s *windowsDXGISource) Close() error {
 	s.stopped = true
 	h := s.handle
 	cgoH := s.cgoH
+	state := s.state
 	s.handle = nil
+	s.cgoH = 0
+	s.state = nil
 	s.mu.Unlock()
 
+	if state != nil {
+		state.mu.Lock()
+		state.closed = true
+		close(state.ch)
+		state.mu.Unlock()
+	}
 	if h != nil {
 		C.panehop_win_stop(h)
 	}

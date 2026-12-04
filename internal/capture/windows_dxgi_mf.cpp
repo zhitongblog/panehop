@@ -465,9 +465,12 @@ static void win_capture_loop(PaneHopWinSession *s) {
                 IMFMediaBuffer *out_buf = nullptr;
                 bool alloc_by_us = (osi.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES)) == 0;
                 if (alloc_by_us) {
-                    MFCreateSample(&out_sample);
-                    DWORD sz = osi.cbSize > 0 ? osi.cbSize : 524288;
-                    MFCreateMemoryBuffer(sz, &out_buf);
+                    DWORD sz = osi.cbSize > 1048576 ? osi.cbSize : 1048576;
+                    if (FAILED(MFCreateSample(&out_sample)) || FAILED(MFCreateMemoryBuffer(sz, &out_buf))) {
+                        safe_release(&out_buf);
+                        safe_release(&out_sample);
+                        break;
+                    }
                     out_sample->AddBuffer(out_buf);
                     odb.pSample = out_sample;
                 }
