@@ -110,13 +110,18 @@ export default {
 };
 
 async function handleIceServers(env: Env): Promise<Response> {
-  const defaultStun = [
-    { urls: ["stun:stun.cloudflare.com:3478"] },
-    { urls: ["stun:stun.l.google.com:19302"] },
-  ];
+  const defaultStun = [{ urls: ["stun:stun.cloudflare.com:3478"] }];
 
   if (!env.CF_TURN_KEY_ID || !env.CF_TURN_API_TOKEN) {
-    return Response.json({ iceServers: defaultStun }, { headers: CORS_HEADERS });
+    return Response.json(
+      {
+        iceServers: [
+          ...defaultStun,
+          { urls: ["stun:stun.l.google.com:19302"] },
+        ],
+      },
+      { headers: CORS_HEADERS }
+    );
   }
 
   try {
@@ -134,9 +139,32 @@ async function handleIceServers(env: Env): Promise<Response> {
     if (!resp.ok) {
       return Response.json({ iceServers: defaultStun }, { headers: CORS_HEADERS });
     }
-    const data = (await resp.json()) as { iceServers?: unknown[] };
-    const merged = [...defaultStun, ...(data.iceServers ?? [])];
-    return Response.json({ iceServers: merged }, { headers: CORS_HEADERS });
+    const data = (await resp.json()) as {
+      iceServers?: Array<{ urls?: string | string[]; username?: string; credential?: string }>;
+    };
+
+    // Keep only 1 UDP TURN (3478) + 1 TLS-443 TURN to avoid candidate pair explosion
+    // (6 TURN URLs x 6 TURN URLs = 100+ relay pairs that cause 15-20s ICE timeouts).
+    const trimmedTurn = (data.iceServers ?? [])
+      .filter((s) => Boolean(s.username && s.credential))
+      .map((s) => {
+        const list = Array.isArray(s.urls) ? s.urls : s.urls ? [s.urls] : [];
+        const preferred = list.filter(
+          (u) =>
+            u === "turn:turn.cloudflare.com:3478?transport=udp" ||
+            u === "turns:turn.cloudflare.com:443?transport=tcp"
+        );
+        return {
+          urls: preferred.length > 0 ? preferred : list.slice(0, 2),
+          username: s.username,
+          credential: s.credential,
+        };
+      });
+
+    return Response.json(
+      { iceServers: [...defaultStun, ...trimmedTurn] },
+      { headers: CORS_HEADERS }
+    );
   } catch {
     return Response.json({ iceServers: defaultStun }, { headers: CORS_HEADERS });
   }
