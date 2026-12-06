@@ -33,8 +33,10 @@ export const RemoteStage: React.FC<Props> = ({
   const rootRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const lastMoveTs = useRef(0);
+  const pressedCodesRef = useRef<Set<string>>(new Set());
   const [videoReady, setVideoReady] = useState(false);
   const [privacyScreen, setPrivacyScreen] = useState(false);
+  const [matchResolution, setMatchResolution] = useState(false);
 
   useEffect(() => {
     setVideoReady(false);
@@ -56,20 +58,43 @@ export const RemoteStage: React.FC<Props> = ({
 
   useEffect(() => {
     if (!active || errorText) return;
+
+    const releaseAllKeys = () => {
+      if (pressedCodesRef.current.size > 0) {
+        for (const code of pressedCodesRef.current) {
+          session.sendControl({ t: "key_up", code });
+        }
+        pressedCodesRef.current.clear();
+      }
+      session.sendControl({ t: "release_keys" });
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229 || !e.code) return;
       e.preventDefault();
+      pressedCodesRef.current.add(e.code);
       session.sendControl({ t: "key_down", code: e.code, key: e.key });
     };
     const onKeyUp = (e: KeyboardEvent) => {
+      if (!e.code) return;
       e.preventDefault();
+      pressedCodesRef.current.delete(e.code);
       session.sendControl({ t: "key_up", code: e.code, key: e.key });
+    };
+    const onVisibilityChange = () => {
+      if (document.hidden) releaseAllKeys();
     };
 
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", releaseAllKeys);
+    document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", releaseAllKeys);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      releaseAllKeys();
     };
   }, [active, errorText, session]);
 
@@ -126,10 +151,22 @@ export const RemoteStage: React.FC<Props> = ({
         roomId={label && label !== roomId ? `${label} (${roomId})` : roomId}
         stats={stats}
         privacyScreen={privacyScreen}
+        matchResolution={matchResolution}
         onTogglePrivacy={() => {
           const next = !privacyScreen;
           setPrivacyScreen(next);
           session.sendControl({ t: "privacy_screen", enabled: next });
+        }}
+        onToggleResolution={() => {
+          const next = !matchResolution;
+          setMatchResolution(next);
+          if (next) {
+            const w = Math.round(window.screen.width || window.innerWidth);
+            const h = Math.round(window.screen.height || window.innerHeight);
+            session.sendControl({ t: "set_resolution", w, h, restore: false });
+          } else {
+            session.sendControl({ t: "set_resolution", restore: true });
+          }
         }}
         onKeyframe={() => session.requestKeyframe()}
         onFullscreen={toggleFullscreen}

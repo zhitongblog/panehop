@@ -10,9 +10,11 @@ const (
 	ControlMouseWheel      ControlType = "mouse_wheel"
 	ControlKeyDown         ControlType = "key_down"
 	ControlKeyUp           ControlType = "key_up"
+	ControlReleaseKeys     ControlType = "release_keys"
 	ControlRequestKeyframe ControlType = "request_keyframe"
 	ControlClipboardSet    ControlType = "clipboard_set"
 	ControlPrivacyScreen   ControlType = "privacy_screen"
+	ControlSetResolution   ControlType = "set_resolution"
 	ControlPing            ControlType = "ping"
 	ControlPong            ControlType = "pong"
 )
@@ -54,4 +56,9 @@ type ControlMessage struct {
 
 	// Optional boolean flag for toggle controls such as privacy_screen.
 	Enabled bool `json:"enabled,omitempty"`
+
+	// Target display resolution (logical pixels) for set_resolution.
+	Width   int  `json:"w,omitempty"`
+	Height  int  `json:"h,omitempty"`
+	Restore bool `json:"restore,omitempty"`
 }

@@ -5,7 +5,9 @@ interface Props {
   roomId: string;
   stats: StreamStats;
   privacyScreen: boolean;
+  matchResolution: boolean;
   onTogglePrivacy: () => void;
+  onToggleResolution: () => void;
   onKeyframe: () => void;
   onFullscreen: () => void;
   onDisconnect: () => void;
@@ -15,7 +17,9 @@ export const StatsHUD: React.FC<Props> = ({
   roomId,
   stats,
   privacyScreen,
+  matchResolution,
   onTogglePrivacy,
+  onToggleResolution,
   onKeyframe,
   onFullscreen,
   onDisconnect,
@@ -62,6 +66,14 @@ export const StatsHUD: React.FC<Props> = ({
           <span className="hud-metric">{stats.rttMs} ms</span>
           <span className="hud-metric">{stats.fps} fps</span>
           <span className="hud-metric">{stats.bitrateMbps} Mbps</span>
+          <button
+            className={`btn ${matchResolution ? "btn-primary" : ""}`}
+            style={{ padding: "4px 9px" }}
+            onClick={onToggleResolution}
+            title="将远端分辨率切换为最接近本机屏幕比例与尺寸（断开后自动恢复）"
+          >
+            {matchResolution ? "适配分辨率:开" : "适配本机分辨率"}
+          </button>
           <button
             className={`btn ${privacyScreen ? "btn-primary" : ""}`}
             style={{ padding: "4px 9px" }}

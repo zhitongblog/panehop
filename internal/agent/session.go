@@ -64,6 +64,7 @@ func newViewerSession(
 	injector input.Injector,
 	readOnly bool,
 	onKeyframe func(),
+	onSetResolution func(w, h int, restore bool),
 	onClosed func(peerID string),
 ) (*viewerSession, error) {
 	se := webrtc.SettingEngine{}
@@ -160,6 +161,14 @@ func newViewerSession(
 		case protocol.ControlPrivacyScreen:
 			if !readOnly {
 				screen.SetPrivacyScreen(ctrl.Enabled)
+			}
+		case protocol.ControlSetResolution:
+			if !readOnly && onSetResolution != nil {
+				go onSetResolution(ctrl.Width, ctrl.Height, ctrl.Restore)
+			}
+		case protocol.ControlReleaseKeys:
+			if !readOnly && injector != nil {
+				input.ReleaseAll(injector)
 			}
 		default:
 			if !readOnly && injector != nil {

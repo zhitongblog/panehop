@@ -40,7 +40,7 @@ export interface PermissionStatus {
   platform: string;
 }
 
-export const APP_VERSION = "0.6.0";
+export const APP_VERSION = "0.6.1";
 
 export interface HostState {
   version?: string;

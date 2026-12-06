@@ -14,6 +14,18 @@ type Injector interface {
 	Handle(msg protocol.ControlMessage) error
 }
 
+// Releaser is optionally implemented by platform injectors to release any held keys/buttons.
+type Releaser interface {
+	ReleaseAll()
+}
+
+// ReleaseAll releases any currently pressed keys/buttons if the injector supports it.
+func ReleaseAll(inj Injector) {
+	if r, ok := inj.(Releaser); ok {
+		r.ReleaseAll()
+	}
+}
+
 // NewPlatformInjector creates the native input injector for the current OS.
 func NewPlatformInjector() Injector {
 	return newPlatformInjector()

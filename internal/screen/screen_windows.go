@@ -3,6 +3,7 @@
 package screen
 
 import (
+	"fmt"
 	"runtime"
 	"sync"
 	"syscall"
@@ -28,8 +29,10 @@ var (
 	procTranslateMessage     = user32.NewProc("TranslateMessage")
 	procDispatchMessageW     = user32.NewProc("DispatchMessageW")
 	procPostQuitMessage      = user32.NewProc("PostQuitMessage")
-	procSetDisplayAffinity   = user32.NewProc("SetWindowDisplayAffinity")
-	procGetStockObject       = gdi32.NewProc("GetStockObject")
+	procSetDisplayAffinity     = user32.NewProc("SetWindowDisplayAffinity")
+	procEnumDisplaySettingsW   = user32.NewProc("EnumDisplaySettingsW")
+	procChangeDisplaySettingsW = user32.NewProc("ChangeDisplaySettingsW")
+	procGetStockObject         = gdi32.NewProc("GetStockObject")
 )
 
 const (
@@ -60,6 +63,51 @@ const (
 
 	// WDA_EXCLUDEFROMCAPTURE (Windows 10 2004+): local monitor shows black window, DXGI/WGC capture sees real desktop underneath.
 	wdaExcludeFromCapture = 0x00000011
+
+	enumCurrentSettings = 0xFFFFFFFF
+	dmFieldsPelsWidth   = 0x00080000
+	dmFieldsPelsHeight  = 0x00100000
+	dmFieldsFrequency   = 0x00400000
+	dispChangeSuccess   = 0
+)
+
+// devModeW matches Win32 DEVMODEW (220 bytes).
+type devModeW struct {
+	dmDeviceName       [32]uint16
+	dmSpecVersion      uint16
+	dmDriverVersion    uint16
+	dmSize             uint16
+	dmDriverExtra      uint16
+	dmFields           uint32
+	dmPositionX        int32
+	dmPositionY        int32
+	dmDisplayOrient    uint32
+	dmDisplayFixedOut  uint32
+	dmColor            int16
+	dmDuplex           int16
+	dmYResolution      int16
+	dmTTOption         int16
+	dmCollate          int16
+	dmFormName         [32]uint16
+	dmLogPixels        uint16
+	dmBitsPerPel       uint32
+	dmPelsWidth        uint32
+	dmPelsHeight       uint32
+	dmDisplayFlags     uint32
+	dmDisplayFrequency uint32
+	dmICMMethod        uint32
+	dmICMIntent        uint32
+	dmMediaType        uint32
+	dmDitherType       uint32
+	dmReserved1        uint32
+	dmReserved2        uint32
+	dmPanningWidth     uint32
+	dmPanningHeight    uint32
+}
+
+var (
+	resMu       sync.Mutex
+	origDevMode *devModeW
 )
 
 type wndClassExW struct {
@@ -189,4 +237,82 @@ func platformLockScreen() {
 
 func platformSleepDisplay() {
 	_, _, _ = procPostMessageW.Call(hwndBroadcast, wmSysCommand, scMonitorPower, 2)
+}
+
+func platformMatchResolution(width, height int) (int, int, bool, error) {
+	if width <= 0 || height <= 0 {
+		return 0, 0, false, nil
+	}
+	resMu.Lock()
+	defer resMu.Unlock()
+
+	var cur devModeW
+	cur.dmSize = uint16(unsafe.Sizeof(cur))
+	ret, _, _ := procEnumDisplaySettingsW.Call(0, uintptr(enumCurrentSettings), uintptr(unsafe.Pointer(&cur)))
+	if ret == 0 {
+		return 0, 0, false, fmt.Errorf("EnumDisplaySettingsW(ENUM_CURRENT_SETTINGS) failed")
+	}
+
+	var rawModes []devModeW
+	var candidates []DisplayMode
+	for idx := uint32(0); idx < 512; idx++ {
+		var m devModeW
+		m.dmSize = uint16(unsafe.Sizeof(m))
+		ok, _, _ := procEnumDisplaySettingsW.Call(0, uintptr(idx), uintptr(unsafe.Pointer(&m)))
+		if ok == 0 {
+			break
+		}
+		if m.dmBitsPerPel != 0 && m.dmBitsPerPel < 32 {
+			continue
+		}
+		rawModes = append(rawModes, m)
+		candidates = append(candidates, DisplayMode{
+			Width:   int(m.dmPelsWidth),
+			Height:  int(m.dmPelsHeight),
+			Refresh: float64(m.dmDisplayFrequency),
+		})
+	}
+
+	bestIdx := PickBestMode(candidates, width, height)
+	if bestIdx < 0 {
+		return 0, 0, false, fmt.Errorf("no suitable display mode found for %dx%d", width, height)
+	}
+	chosen := rawModes[bestIdx]
+	if chosen.dmPelsWidth == cur.dmPelsWidth && chosen.dmPelsHeight == cur.dmPelsHeight {
+		return int(chosen.dmPelsWidth), int(chosen.dmPelsHeight), false, nil
+	}
+
+	if origDevMode == nil {
+		saved := cur
+		origDevMode = &saved
+	}
+
+	chosen.dmFields = dmFieldsPelsWidth | dmFieldsPelsHeight
+	if chosen.dmDisplayFrequency > 0 {
+		chosen.dmFields |= dmFieldsFrequency
+	}
+	rc, _, _ := procChangeDisplaySettingsW.Call(uintptr(unsafe.Pointer(&chosen)), 0)
+	if int32(rc) != dispChangeSuccess {
+		return 0, 0, false, fmt.Errorf("ChangeDisplaySettingsW failed (code %d)", int32(rc))
+	}
+	return int(chosen.dmPelsWidth), int(chosen.dmPelsHeight), true, nil
+}
+
+func platformRestoreResolution() (bool, error) {
+	resMu.Lock()
+	defer resMu.Unlock()
+	if origDevMode == nil {
+		return false, nil
+	}
+	saved := *origDevMode
+	origDevMode = nil
+	saved.dmFields = dmFieldsPelsWidth | dmFieldsPelsHeight
+	if saved.dmDisplayFrequency > 0 {
+		saved.dmFields |= dmFieldsFrequency
+	}
+	rc, _, _ := procChangeDisplaySettingsW.Call(uintptr(unsafe.Pointer(&saved)), 0)
+	if int32(rc) != dispChangeSuccess {
+		return false, fmt.Errorf("ChangeDisplaySettingsW restore failed (code %d)", int32(rc))
+	}
+	return true, nil
 }

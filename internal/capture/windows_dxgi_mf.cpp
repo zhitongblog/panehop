@@ -300,7 +300,74 @@ static bool capture_gdi_bgra(int dst_w, int dst_h, uint8_t *bgra_buf) {
     return true;
 }
 
+// Attach the current thread to whichever desktop is currently receiving user input
+// (e.g., WinSta0\Default or WinSta0\Winlogon during UAC Secure Desktop / lock screen).
+// Returns true if the thread desktop changed.
+static bool sync_thread_to_input_desktop() {
+    HDESK input_desk = OpenInputDesktop(0, FALSE, GENERIC_ALL);
+    if (!input_desk) {
+        input_desk = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS | DESKTOP_SWITCHDESKTOP);
+    }
+    if (!input_desk) {
+        return false;
+    }
+
+    WCHAR input_name[256] = {0};
+    DWORD input_len = 0;
+    GetUserObjectInformationW(input_desk, UOI_NAME, input_name, sizeof(input_name), &input_len);
+
+    WCHAR cur_name[256] = {0};
+    DWORD cur_len = 0;
+    HDESK cur_desk = GetThreadDesktop(GetCurrentThreadId());
+    if (cur_desk) {
+        GetUserObjectInformationW(cur_desk, UOI_NAME, cur_name, sizeof(cur_name), &cur_len);
+    }
+
+    bool changed = false;
+    if (input_name[0] != 0 && _wcsicmp(input_name, cur_name) != 0) {
+        if (SetThreadDesktop(input_desk)) {
+            changed = true;
+        }
+    }
+    CloseDesktop(input_desk);
+    return changed;
+}
+
+static bool create_dxgi_duplication(ID3D11Device *d3d_dev, IDXGIOutputDuplication **dupl_out, int *w_out, int *h_out) {
+    *dupl_out = nullptr;
+    *w_out = 0;
+    *h_out = 0;
+    if (!d3d_dev) return false;
+
+    IDXGIDevice *dxgi_dev = nullptr;
+    if (FAILED(d3d_dev->QueryInterface(IID_PPV_ARGS(&dxgi_dev)))) return false;
+
+    bool ok = false;
+    IDXGIAdapter *adapter = nullptr;
+    if (SUCCEEDED(dxgi_dev->GetAdapter(&adapter))) {
+        IDXGIOutput *output = nullptr;
+        if (SUCCEEDED(adapter->EnumOutputs(0, &output))) {
+            IDXGIOutput1 *output1 = nullptr;
+            if (SUCCEEDED(output->QueryInterface(IID_PPV_ARGS(&output1)))) {
+                if (SUCCEEDED(output1->DuplicateOutput(d3d_dev, dupl_out)) && *dupl_out != nullptr) {
+                    DXGI_OUTDUPL_DESC desc;
+                    (*dupl_out)->GetDesc(&desc);
+                    *w_out = (int)desc.ModeDesc.Width;
+                    *h_out = (int)desc.ModeDesc.Height;
+                    ok = true;
+                }
+                safe_release(&output1);
+            }
+            safe_release(&output);
+        }
+        safe_release(&adapter);
+    }
+    safe_release(&dxgi_dev);
+    return ok;
+}
+
 static void win_capture_loop(PaneHopWinSession *s) {
+    sync_thread_to_input_desktop();
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     MFStartup(MF_VERSION);
 
@@ -312,33 +379,14 @@ static void win_capture_loop(PaneHopWinSession *s) {
 
     D3D_FEATURE_LEVEL fl;
     if (SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &d3d_dev, &fl, &d3d_ctx))) {
-        IDXGIDevice *dxgi_dev = nullptr;
-        if (SUCCEEDED(d3d_dev->QueryInterface(IID_PPV_ARGS(&dxgi_dev)))) {
-            IDXGIAdapter *adapter = nullptr;
-            if (SUCCEEDED(dxgi_dev->GetAdapter(&adapter))) {
-                IDXGIOutput *output = nullptr;
-                if (SUCCEEDED(adapter->EnumOutputs(0, &output))) {
-                    IDXGIOutput1 *output1 = nullptr;
-                    if (SUCCEEDED(output->QueryInterface(IID_PPV_ARGS(&output1)))) {
-                        if (SUCCEEDED(output1->DuplicateOutput(d3d_dev, &dupl))) {
-                            DXGI_OUTDUPL_DESC desc;
-                            dupl->GetDesc(&desc);
-                            dxgi_w = (int)desc.ModeDesc.Width;
-                            dxgi_h = (int)desc.ModeDesc.Height;
-                        }
-                        safe_release(&output1);
-                    }
-                    safe_release(&output);
-                }
-                safe_release(&adapter);
-            }
-            safe_release(&dxgi_dev);
-        }
+        create_dxgi_duplication(d3d_dev, &dupl, &dxgi_w, &dxgi_h);
     }
 
     int enc_w = s->width;
     int enc_h = s->height;
     bool use_dxgi = (dupl != nullptr && dxgi_w == enc_w && dxgi_h == enc_h);
+    ULONGLONG last_dxgi_retry = 0;
+    ULONGLONG last_desk_check = GetTickCount64();
 
     IMFTransform *mft = nullptr;
     ICodecAPI *codec_api = nullptr;
@@ -382,6 +430,32 @@ static void win_capture_loop(PaneHopWinSession *s) {
     while (InterlockedCompareExchange(&s->running, 1, 1) != 0) {
         ULONGLONG t0 = GetTickCount64();
 
+        // Periodically check for desktop switches (Default <-> Winlogon UAC / lock screen).
+        if (t0 - last_desk_check >= 300) {
+            last_desk_check = t0;
+            if (sync_thread_to_input_desktop()) {
+                safe_release(&staging);
+                safe_release(&dupl);
+                use_dxgi = false;
+                last_dxgi_retry = 0;
+                InterlockedExchange(&s->force_keyframe, 1);
+            }
+        }
+
+        // Attempt to restore hardware DXGI duplication after UAC / desktop switch / display mode change.
+        if (!use_dxgi && d3d_dev != nullptr && (t0 - last_dxgi_retry >= 800)) {
+            last_dxgi_retry = t0;
+            safe_release(&staging);
+            safe_release(&dupl);
+            if (create_dxgi_duplication(d3d_dev, &dupl, &dxgi_w, &dxgi_h)) {
+                if (dxgi_w == enc_w && dxgi_h == enc_h) {
+                    use_dxgi = true;
+                } else {
+                    safe_release(&dupl);
+                }
+            }
+        }
+
         bool got_frame = false;
         if (use_dxgi && dupl != nullptr) {
             IDXGIResource *res = nullptr;
@@ -413,7 +487,12 @@ static void win_capture_loop(PaneHopWinSession *s) {
                 safe_release(&res);
                 dupl->ReleaseFrame();
             } else if (hr == DXGI_ERROR_ACCESS_LOST) {
+                safe_release(&staging);
+                safe_release(&dupl);
                 use_dxgi = false;
+                last_dxgi_retry = t0;
+                sync_thread_to_input_desktop();
+                InterlockedExchange(&s->force_keyframe, 1);
             }
         }
 

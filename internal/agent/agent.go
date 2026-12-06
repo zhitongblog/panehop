@@ -196,6 +196,7 @@ func (a *Agent) startViewerSession(ctx context.Context, client *signaling.Client
 		a.opts.InputInjector,
 		a.opts.ReadOnly,
 		func() { a.requestKeyframe() },
+		func(w, h int, restore bool) { a.applyResolution(ctx, w, h, restore) },
 		func(id string) { a.removeSession(id) },
 	)
 	if err != nil {
@@ -281,6 +282,63 @@ func (a *Agent) requestKeyframe() {
 	}
 }
 
+func (a *Agent) applyResolution(parentCtx context.Context, w, h int, restore bool) {
+	var changed bool
+	var err error
+	if restore {
+		changed, err = screen.RestoreResolution()
+		if err != nil {
+			log.Printf("[panehop] restore resolution failed: %v", err)
+			return
+		}
+		if changed {
+			log.Printf("[panehop] restored original display resolution")
+		}
+	} else {
+		var appliedW, appliedH int
+		appliedW, appliedH, changed, err = screen.MatchResolution(w, h)
+		if err != nil {
+			log.Printf("[panehop] match resolution (%dx%d) failed: %v", w, h, err)
+			return
+		}
+		log.Printf("[panehop] resolution match requested %dx%d -> applied %dx%d (changed=%v)", w, h, appliedW, appliedH, changed)
+	}
+
+	if !changed {
+		a.requestKeyframe()
+		return
+	}
+
+	// Give OS display pipeline a moment to settle, then restart capture so new bounds take effect.
+	select {
+	case <-parentCtx.Done():
+		return
+	case <-time.After(350 * time.Millisecond):
+	}
+	a.restartCapture(parentCtx)
+}
+
+func (a *Agent) restartCapture(parentCtx context.Context) {
+	a.mu.Lock()
+	if len(a.sessions) == 0 {
+		a.mu.Unlock()
+		return
+	}
+	oldSrc := a.videoSrc
+	oldCancel := a.captureCancel
+	a.videoSrc = nil
+	a.captureCancel = nil
+	a.mu.Unlock()
+
+	if oldCancel != nil {
+		oldCancel()
+	}
+	if oldSrc != nil {
+		_ = oldSrc.Close()
+	}
+	a.ensureCaptureStarted(parentCtx)
+}
+
 func (a *Agent) removeSession(peerID string) {
 	a.mu.Lock()
 	vs, ok := a.sessions[peerID]
@@ -308,6 +366,8 @@ func (a *Agent) removeSession(peerID string) {
 		_ = src.Close()
 	}
 	if empty && ok {
+		input.ReleaseAll(a.opts.InputInjector)
+		_, _ = screen.RestoreResolution()
 		screen.SetPrivacyScreen(false)
 		screen.SetKeepAwake(false)
 		screen.RunDisconnectAction(a.opts.DisconnectAction)
@@ -316,6 +376,8 @@ func (a *Agent) removeSession(peerID string) {
 }
 
 func (a *Agent) stopAllSessions() {
+	input.ReleaseAll(a.opts.InputInjector)
+	_, _ = screen.RestoreResolution()
 	screen.SetPrivacyScreen(false)
 	screen.SetKeepAwake(false)
 	a.mu.Lock()

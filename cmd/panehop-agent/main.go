@@ -40,6 +40,8 @@ func main() {
 		cfKeyID          = flag.String("cf-turn-key", os.Getenv("CF_TURN_KEY_ID"), "Optional Cloudflare Realtime TURN Key ID")
 		cfToken          = flag.String("cf-turn-token", os.Getenv("CF_TURN_API_TOKEN"), "Optional Cloudflare Realtime TURN API Token")
 		accessKey        = flag.String("access-key", os.Getenv("ACCESS_KEY"), "Optional signaling server access key")
+		configPath       = flag.String("config", "", "Optional path to PaneHop config.json")
+		sessionWorker    = flag.Bool("session-worker", false, "Internal: run as interactive-session SYSTEM worker spawned by PaneHopAgent service")
 		installService   = flag.Bool("install-service", false, "Install PaneHopAgent as an automatic Windows Service (Administrator required)")
 		uninstallService = flag.Bool("uninstall-service", false, "Uninstall PaneHopAgent Windows Service (Administrator required)")
 	)
@@ -47,16 +49,25 @@ func main() {
 
 	if *installService {
 		var svcArgs []string
+		hasConfig := false
 		for _, arg := range os.Args[1:] {
 			if arg == "--install-service" || arg == "-install-service" {
 				continue
 			}
+			if arg == "--config" || arg == "-config" || len(arg) > 9 && arg[:9] == "--config=" {
+				hasConfig = true
+			}
 			svcArgs = append(svcArgs, arg)
+		}
+		if !hasConfig {
+			if defPath, pathErr := config.DefaultConfigPath(); pathErr == nil && defPath != "" {
+				svcArgs = append(svcArgs, "--config", defPath)
+			}
 		}
 		if err := winservice.Install(svcArgs); err != nil {
 			log.Fatalf("install windows service failed: %v", err)
 		}
-		fmt.Println("PaneHopAgent Windows Service installed and started successfully.")
+		fmt.Println("PaneHopAgent Windows Service installed and started successfully (SYSTEM session mode with UAC Secure Desktop support).")
 		return
 	}
 	if *uninstallService {
@@ -67,7 +78,14 @@ func main() {
 		return
 	}
 
-	store, err := config.OpenStore("")
+	if winservice.IsWindowsService() && !*sessionWorker {
+		if err := winservice.RunSessionSupervisor(os.Args[1:]); err != nil {
+			log.Fatalf("windows service supervisor failed: %v", err)
+		}
+		return
+	}
+
+	store, err := config.OpenStore(*configPath)
 	if err != nil {
 		log.Fatalf("load config: %v", err)
 	}
@@ -161,15 +179,6 @@ func main() {
 		VideoSourceFactory: videoFactory,
 		InputInjector:      inj,
 	})
-
-	if winservice.IsWindowsService() {
-		if err := winservice.Run(func(svcCtx context.Context) {
-			_ = ag.Run(svcCtx)
-		}); err != nil {
-			log.Fatalf("windows service run failed: %v", err)
-		}
-		return
-	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
