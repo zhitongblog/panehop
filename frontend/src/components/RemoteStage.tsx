@@ -4,18 +4,30 @@ import type { RemoteSession, StreamStats } from "../lib/webrtc";
 import { StatsHUD } from "./StatsHUD";
 
 interface Props {
+  active: boolean;
+  hasTabBar?: boolean;
   roomId: string;
+  label?: string;
   stream: MediaStream | null;
   session: RemoteSession;
   stats: StreamStats;
+  statusText?: string;
+  errorText?: string;
+  onReconnect?: () => void;
   onDisconnect: () => void;
 }
 
 export const RemoteStage: React.FC<Props> = ({
+  active,
+  hasTabBar = false,
   roomId,
+  label,
   stream,
   session,
   stats,
+  statusText,
+  errorText,
+  onReconnect,
   onDisconnect,
 }) => {
   const rootRef = useRef<HTMLDivElement>(null);
@@ -34,6 +46,16 @@ export const RemoteStage: React.FC<Props> = ({
   }, [stream]);
 
   useEffect(() => {
+    if (!active) return;
+    const v = videoRef.current;
+    if (v && stream) {
+      v.play().catch(() => {});
+      session.requestKeyframe();
+    }
+  }, [active, stream, session]);
+
+  useEffect(() => {
+    if (!active || errorText) return;
     const onKeyDown = (e: KeyboardEvent) => {
       e.preventDefault();
       session.sendControl({ t: "key_down", code: e.code, key: e.key });
@@ -49,7 +71,7 @@ export const RemoteStage: React.FC<Props> = ({
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
     };
-  }, [session]);
+  }, [active, errorText, session]);
 
   const handleMouseMove = (e: React.MouseEvent<HTMLVideoElement>) => {
     const now = performance.now();
@@ -95,9 +117,13 @@ export const RemoteStage: React.FC<Props> = ({
   };
 
   return (
-    <div className="stage-root" ref={rootRef}>
+    <div
+      className={`stage-root ${hasTabBar ? "with-tabs" : ""}`}
+      ref={rootRef}
+      style={{ display: active ? undefined : "none" }}
+    >
       <StatsHUD
-        roomId={roomId}
+        roomId={label && label !== roomId ? `${label} (${roomId})` : roomId}
         stats={stats}
         privacyScreen={privacyScreen}
         onTogglePrivacy={() => {
@@ -109,17 +135,35 @@ export const RemoteStage: React.FC<Props> = ({
         onFullscreen={toggleFullscreen}
         onDisconnect={onDisconnect}
       />
-      {!videoReady && (
+      {errorText ? (
+        <div className="stage-loading stage-error">
+          <div className="stage-loading-title" style={{ color: "#fca5a5" }}>
+            {errorText}
+          </div>
+          <div className="stage-loading-sub">目标设备 {label || roomId}</div>
+          <div className="row" style={{ marginTop: 10 }}>
+            {onReconnect && (
+              <button type="button" className="btn btn-primary" onClick={onReconnect}>
+                重新连接
+              </button>
+            )}
+            <button type="button" className="btn btn-danger" onClick={onDisconnect}>
+              关闭标签页
+            </button>
+          </div>
+        </div>
+      ) : !videoReady ? (
         <div className="stage-loading">
           <div className="stage-spinner" />
           <div className="stage-loading-title">
-            {stats.connectionType === "CONNECTING"
-              ? "正在建立加密通道（P2P / TURN 中转）..."
-              : "通道已连通，正在等待首帧画面..."}
+            {statusText ||
+              (stats.connectionType === "CONNECTING"
+                ? "正在建立加密通道（P2P / TURN 中转）..."
+                : "通道已连通，正在等待首帧画面...")}
           </div>
-          <div className="stage-loading-sub">目标设备 {roomId}</div>
+          <div className="stage-loading-sub">目标设备 {label || roomId}</div>
         </div>
-      )}
+      ) : null}
       <video
         ref={videoRef}
         className="stage-video"

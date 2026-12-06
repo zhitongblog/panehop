@@ -25,7 +25,7 @@ jobs:
           node-version: 22
 
       - name: Run Go unit & WebRTC integration tests
-        run: go test -v -race ./internal/protocol ./internal/config ./internal/ice ./internal/signaling ./internal/agent
+        run: go test -v -race ./internal/protocol ./internal/config ./internal/netutil ./internal/ice ./internal/signaling ./internal/agent
 
       - name: Build frontend
         working-directory: frontend

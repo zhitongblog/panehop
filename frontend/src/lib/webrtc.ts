@@ -158,7 +158,14 @@ async function fetchIceServers(opts: ConnectOptions): Promise<RTCIceServer[]> {
 
   try {
     const iceUrl = appendAccessKey(`${wsToHttpOrigin(opts.signalingUrl)}/api/ice-servers`, opts.accessKey);
-    const resp = await fetch(iceUrl);
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 5000);
+    let resp: Response;
+    try {
+      resp = await fetch(iceUrl, { signal: controller.signal });
+    } finally {
+      window.clearTimeout(timer);
+    }
     if (resp.ok) {
       const data = (await resp.json()) as { iceServers?: RTCIceServer[] };
       if (Array.isArray(data.iceServers) && data.iceServers.length > 0) {
@@ -183,10 +190,19 @@ export class RemoteSession {
   private ws: WebSocket | null = null;
   private pc: RTCPeerConnection | null = null;
   private dc: RTCDataChannel | null = null;
+  private videoReceiver: RTCRtpReceiver | null = null;
   private statsTimer: number | null = null;
+  private wsPingTimer: number | null = null;
+  private disconnectGraceTimer: number | null = null;
+  private reconnectTimer: number | null = null;
   private lastBytes = 0;
   private lastTs = 0;
+  private zeroFpsStreak = 0;
+  private lastSelfHealTs = 0;
   private closed = false;
+  private hasConnectedOnce = false;
+  private reconnectAttempts = 0;
+  private activePolicy: RTCIceTransportPolicy = "all";
   private pendingCandidates: RTCIceCandidateInit[] = [];
   private remoteSet = false;
   private iceServers: RTCIceServer[] = [];
@@ -208,10 +224,29 @@ export class RemoteSession {
     }).length;
   }
 
+  private clearReconnectTimers() {
+    if (this.disconnectGraceTimer !== null) {
+      clearTimeout(this.disconnectGraceTimer);
+      this.disconnectGraceTimer = null;
+    }
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
   private cleanupTransport() {
     if (this.statsTimer !== null) {
       clearInterval(this.statsTimer);
       this.statsTimer = null;
+    }
+    if (this.wsPingTimer !== null) {
+      clearInterval(this.wsPingTimer);
+      this.wsPingTimer = null;
+    }
+    if (this.disconnectGraceTimer !== null) {
+      clearTimeout(this.disconnectGraceTimer);
+      this.disconnectGraceTimer = null;
     }
     try {
       this.dc?.close();
@@ -225,12 +260,54 @@ export class RemoteSession {
     this.dc = null;
     this.pc = null;
     this.ws = null;
+    this.videoReceiver = null;
+    this.lastBytes = 0;
+    this.lastTs = 0;
+    this.zeroFpsStreak = 0;
     this.pendingCandidates = [];
     this.remoteSet = false;
   }
 
+  private scheduleReconnect(reason: string): boolean {
+    if (this.closed || this.reconnectTimer !== null) return false;
+    const maxAttempts = 4;
+    if (this.reconnectAttempts >= maxAttempts) {
+      return false;
+    }
+    this.reconnectAttempts++;
+    const delays = [1500, 3000, 6000, 10000];
+    const delayMs = delays[Math.min(this.reconnectAttempts - 1, delays.length - 1)];
+    this.opts.onStateChange(
+      `${reason}，${Math.round(delayMs / 1000)}秒后自动重连 (${this.reconnectAttempts}/${maxAttempts})...`
+    );
+    this.cleanupTransport();
+    this.reconnectTimer = window.setTimeout(async () => {
+      this.reconnectTimer = null;
+      if (this.closed) return;
+      this.iceServers = await fetchIceServers(this.opts);
+      if (this.closed) return;
+      await this.connectAttempt(this.activePolicy);
+    }, delayMs);
+    return true;
+  }
+
+  private applyReceiverBufferHint(delaySeconds: number) {
+    const recv = this.videoReceiver as (RTCRtpReceiver & {
+      playoutDelayHint?: number;
+      jitterBufferTarget?: number;
+    }) | null;
+    if (!recv) return;
+    try {
+      if ("playoutDelayHint" in recv) recv.playoutDelayHint = delaySeconds;
+      if ("jitterBufferTarget" in recv) recv.jitterBufferTarget = Math.round(delaySeconds * 1000);
+    } catch {
+      // Ignore on browsers that restrict playoutDelayHint
+    }
+  }
+
   private async connectAttempt(policy: RTCIceTransportPolicy): Promise<void> {
     if (this.closed) return;
+    this.activePolicy = policy;
     this.cleanupTransport();
 
     const turnCount = this.countTurnServers();
@@ -250,16 +327,10 @@ export class RemoteSession {
     this.pc = pc;
 
     pc.ontrack = (ev) => {
-      // Minimize WebRTC receiver jitter buffer for interactive remote desktop (0ms artificial playout delay).
-      const recv = ev.receiver as RTCRtpReceiver & {
-        playoutDelayHint?: number;
-        jitterBufferTarget?: number;
-      };
-      try {
-        if ("playoutDelayHint" in recv) recv.playoutDelayHint = 0;
-        if ("jitterBufferTarget" in recv) recv.jitterBufferTarget = 0;
-      } catch {
-        // Ignore on browsers that restrict playoutDelayHint
+      if (ev.track.kind === "video") {
+        this.videoReceiver = ev.receiver;
+        // Start with minimal jitter buffer for P2P; relax slightly if TURN relay is active.
+        this.applyReceiverBufferHint(policy === "relay" ? 0.04 : 0);
       }
 
       if (ev.streams && ev.streams[0]) {
@@ -298,6 +369,9 @@ export class RemoteSession {
         void this.connectAttempt("relay");
         return;
       }
+      if (this.hasConnectedOnce && this.scheduleReconnect("连接中断")) {
+        return;
+      }
       const diag = `mode=${policy} TURN=${turnCount} 本地(h:${localCounts.host}/s:${localCounts.srflx}/r:${localCounts.relay}) 远端(h:${remoteCounts.host}/s:${remoteCounts.srflx}/r:${remoteCounts.relay}) ICE=${pc.iceConnectionState}`;
       this.opts.onError(`WebRTC 连接失败（${diag}）`);
     };
@@ -306,11 +380,30 @@ export class RemoteSession {
       if (this.pc !== pc) return;
       const st = pc.connectionState ?? "closed";
       if (st === "connected") {
+        this.hasConnectedOnce = true;
+        this.reconnectAttempts = 0;
+        if (this.disconnectGraceTimer !== null) {
+          clearTimeout(this.disconnectGraceTimer);
+          this.disconnectGraceTimer = null;
+        }
         this.opts.onStateChange("已连接");
         this.startStatsLoop();
       } else if (st === "failed") {
         handleFailure();
-      } else if (st === "disconnected" || st === "closed") {
+      } else if (st === "disconnected") {
+        this.opts.onStateChange("网络波动，正在尝试恢复连接...");
+        if (this.disconnectGraceTimer === null) {
+          this.disconnectGraceTimer = window.setTimeout(() => {
+            this.disconnectGraceTimer = null;
+            if (this.closed || this.pc !== pc) return;
+            if (pc.connectionState !== "connected") {
+              if (!this.scheduleReconnect("网络中断")) {
+                this.opts.onStateChange("连接已断开");
+              }
+            }
+          }, 4000);
+        }
+      } else if (st === "closed") {
         this.opts.onStateChange("连接已断开");
       }
     };
@@ -341,10 +434,21 @@ export class RemoteSession {
           pin_hash: pinHash,
         })
       );
+      if (this.wsPingTimer !== null) {
+        clearInterval(this.wsPingTimer);
+      }
+      this.wsPingTimer = window.setInterval(() => {
+        if (this.ws === ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: "ping" }));
+        }
+      }, 20000);
     };
 
     ws.onerror = () => {
       if (this.ws !== ws) return;
+      if (this.hasConnectedOnce && this.scheduleReconnect("信令连接中断")) {
+        return;
+      }
       this.opts.onError(`无法连接到信令服务器: ${this.opts.signalingUrl}`);
     };
 
@@ -364,6 +468,9 @@ export class RemoteSession {
       }
 
       if (msg.type === "peer_left") {
+        if (this.hasConnectedOnce && this.scheduleReconnect("被控端暂时离线")) {
+          return;
+        }
         this.opts.onError("被控端已断开连接");
         this.close();
         return;
@@ -462,6 +569,23 @@ export class RemoteSession {
           }
         });
 
+        const isTurn = (connectionType as StreamStats["connectionType"]) === "TURN";
+        this.applyReceiverBufferHint(isTurn || rttMs > 60 ? 0.04 : 0);
+
+        if (this.pc?.connectionState === "connected") {
+          if (fps === 0) {
+            this.zeroFpsStreak++;
+            const nowMs = Date.now();
+            if (this.zeroFpsStreak >= 3 && nowMs - this.lastSelfHealTs > 10000) {
+              this.lastSelfHealTs = nowMs;
+              this.zeroFpsStreak = 0;
+              this.requestKeyframe();
+            }
+          } else {
+            this.zeroFpsStreak = 0;
+          }
+        }
+
         this.opts.onStats({ connectionType, ipVersion, rttMs, fps, bitrateMbps });
       } catch {
         // Ignore transient stats errors
@@ -474,6 +598,7 @@ export class RemoteSession {
   close() {
     if (this.closed) return;
     this.closed = true;
+    this.clearReconnectTimers();
     this.cleanupTransport();
     this.opts.onClosed();
   }

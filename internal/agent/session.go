@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"log"
+	"net"
 	"strings"
 	"sync"
 	"time"
@@ -18,8 +19,26 @@ import (
 
 func shouldUseICEInterface(name string) bool {
 	lower := strings.ToLower(name)
-	for _, prefix := range []string{"awdl", "llw", "anpi", "bridge", "ap", "gif", "stf", "docker", "veth", "virbr", "vmnet"} {
+	for _, prefix := range []string{"awdl", "llw", "anpi", "bridge", "ap", "gif", "stf", "docker", "veth", "virbr", "vmnet", "vboxnet"} {
 		if strings.HasPrefix(lower, prefix) {
+			return false
+		}
+	}
+	return true
+}
+
+// shouldUseICEIP filters out proxy fake-IP ranges (198.18.0.0/15 used by Clash/Surge TUN)
+// and link-local addresses while preserving real LAN and Tailscale/WireGuard IPs.
+func shouldUseICEIP(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() {
+		return false
+	}
+	if v4 := ip.To4(); v4 != nil {
+		// 198.18.0.0/15 (RFC 2544 benchmarking / proxy TUN fake-IP)
+		if v4[0] == 198 && (v4[1] == 18 || v4[1] == 19) {
 			return false
 		}
 	}
@@ -49,6 +68,7 @@ func newViewerSession(
 ) (*viewerSession, error) {
 	se := webrtc.SettingEngine{}
 	se.SetInterfaceFilter(shouldUseICEInterface)
+	se.SetIPFilter(shouldUseICEIP)
 	se.SetICETimeouts(15*time.Second, 30*time.Second, 2*time.Second)
 
 	api := webrtc.NewAPI(webrtc.WithSettingEngine(se))

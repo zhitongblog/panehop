@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/panehop/panehop/internal/netutil"
 	"github.com/pion/webrtc/v4"
 )
 
@@ -102,7 +103,7 @@ func FetchCloudflareTURN(ctx context.Context, keyID, apiToken string, ttlSeconds
 	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(apiToken))
 	req.Header.Set("Content-Type", "application/json")
 
-	client := &http.Client{Timeout: 8 * time.Second}
+	client := netutil.NewHTTPClient(8 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
@@ -122,33 +123,53 @@ func FetchCloudflareTURN(ctx context.Context, keyID, apiToken string, ttlSeconds
 	return parsed.ICEServers, nil
 }
 
-// FetchFromSignaling queries a PaneHop signaling server's /api/ice-servers endpoint.
+// FetchFromSignaling queries a PaneHop signaling server's /api/ice-servers endpoint,
+// retrying once on transient network/DNS errors so hosts reliably obtain TURN credentials.
 func FetchFromSignaling(ctx context.Context, baseURL, accessKey string) ([]ServerConfig, error) {
 	u := strings.TrimRight(baseURL, "/") + "/api/ice-servers"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-	if err != nil {
-		return nil, err
-	}
-	if strings.TrimSpace(accessKey) != "" {
-		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(accessKey))
-	}
-	client := &http.Client{Timeout: 5 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
+	client := netutil.NewHTTPClient(6 * time.Second)
 
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("signaling ice endpoint returned %d", resp.StatusCode)
+	var lastErr error
+	for attempt := 0; attempt < 2; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(400 * time.Millisecond):
+			}
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(accessKey) != "" {
+			req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(accessKey))
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		var parsed struct {
+			ICEServers []ServerConfig `json:"iceServers"`
+		}
+		statusCode := resp.StatusCode
+		decodeErr := json.NewDecoder(resp.Body).Decode(&parsed)
+		_ = resp.Body.Close()
+		if statusCode != http.StatusOK {
+			lastErr = fmt.Errorf("signaling ice endpoint returned %d", statusCode)
+			if statusCode >= 400 && statusCode < 500 {
+				return nil, lastErr
+			}
+			continue
+		}
+		if decodeErr != nil {
+			lastErr = decodeErr
+			continue
+		}
+		return parsed.ICEServers, nil
 	}
-	var parsed struct {
-		ICEServers []ServerConfig `json:"iceServers"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
-		return nil, err
-	}
-	return parsed.ICEServers, nil
+	return nil, lastErr
 }
 
 // WebSocketToHTTP converts ws:// or wss:// signaling URL to its clean http(s):// origin (stripping /ws and query params).

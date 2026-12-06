@@ -142,7 +142,7 @@ func (a *Agent) handleSignaling(ctx context.Context, client *signaling.Client, m
 	switch msg.Type {
 	case protocol.TypeRegistered:
 		a.setStatus(true, "")
-		log.Printf("[panehop] registered device %s on %s", protocol.FormatRoomID(a.opts.DeviceID), a.opts.SignalingURL)
+		log.Printf("[panehop] registered device %s on %s", protocol.FormatRoomID(a.opts.DeviceID), signaling.RedactURL(a.opts.SignalingURL))
 
 	case protocol.TypeViewerJoined:
 		a.startViewerSession(ctx, client, msg.PeerID)

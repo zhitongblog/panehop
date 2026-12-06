@@ -19,7 +19,7 @@ import {
   togglePinPeer,
   upsertRecentPeer,
 } from "./lib/history";
-import { formatRoomId, RemoteSession, type StreamStats } from "./lib/webrtc";
+import { formatRoomId, normalizeRoomId, RemoteSession, type StreamStats } from "./lib/webrtc";
 import { ConnectCard } from "./components/ConnectCard";
 import { DeviceListCard } from "./components/DeviceListCard";
 import { GuideSection } from "./components/GuideSection";
@@ -35,6 +35,27 @@ const EMPTY_STATS: StreamStats = {
   bitrateMbps: 0,
 };
 
+interface ConnectParams {
+  roomId: string;
+  pin: string;
+  signalingUrl: string;
+  accessKey: string;
+  rememberPin: boolean;
+}
+
+interface SessionTab {
+  id: string;
+  roomId: string;
+  label: string;
+  params: ConnectParams;
+  session: RemoteSession;
+  stream: MediaStream | null;
+  stats: StreamStats;
+  connecting: boolean;
+  statusText: string;
+  errorText: string;
+}
+
 export default function App() {
   const desktop = isDesktopApp();
   const [hostState, setHostState] = useState<HostState | null>(null);
@@ -47,16 +68,21 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [webTab, setWebTab] = useState<"connect" | "guide">("connect");
 
-  const [connecting, setConnecting] = useState(false);
-  const [statusText, setStatusText] = useState("");
-  const [errorText, setErrorText] = useState("");
-  const [activeRoom, setActiveRoom] = useState("");
-  const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
-  const [stats, setStats] = useState<StreamStats>(EMPTY_STATS);
-  const sessionRef = useRef<RemoteSession | null>(null);
+  const [tabs, setTabs] = useState<SessionTab[]>([]);
+  const [activeTabId, setActiveTabId] = useState<string>("home");
+  const tabsRef = useRef<SessionTab[]>(tabs);
+  tabsRef.current = tabs;
 
   const activeSignalingUrl = hostState?.signaling_url || defaultBrowserSignalingURL();
   const activeAccessKey = hostState?.config.access_key || recentPeers[0]?.access_key || "";
+
+  useEffect(() => {
+    return () => {
+      for (const t of tabsRef.current) {
+        t.session.close();
+      }
+    };
+  }, []);
 
   const pollHostState = useCallback(async () => {
     const api = desktopAPI();
@@ -112,13 +138,13 @@ export default function App() {
   }, [activeSignalingUrl, activeAccessKey, hostState?.device_id, hostState?.config.fixed_pin]);
 
   useEffect(() => {
-    if (remoteStream || !activeSignalingUrl) return;
+    if (activeTabId !== "home" || !activeSignalingUrl) return;
     void refreshPresence();
     const timer = window.setInterval(() => {
       void refreshPresence();
     }, 10000);
     return () => clearInterval(timer);
-  }, [remoteStream, activeSignalingUrl, refreshPresence]);
+  }, [activeTabId, activeSignalingUrl, refreshPresence]);
 
   const handleRefreshPin = async () => {
     const api = desktopAPI();
@@ -190,18 +216,24 @@ export default function App() {
     });
   };
 
-  const handleConnect = async (params: {
-    roomId: string;
-    pin: string;
-    signalingUrl: string;
-    accessKey: string;
-    rememberPin: boolean;
-  }) => {
-    setErrorText("");
-    setConnecting(true);
-    setStatusText("初始化连接...");
-    setStats(EMPTY_STATS);
-    setActiveRoom(formatRoomId(params.roomId));
+  const handleConnect = async (params: ConnectParams) => {
+    const tabId = normalizeRoomId(params.roomId);
+    const formattedRoom = formatRoomId(params.roomId);
+    if (!tabId) return;
+
+    const existing = tabsRef.current.find((t) => t.id === tabId);
+    if (existing && !existing.errorText) {
+      setQuickConnectOpen(false);
+      setActiveTabId(tabId);
+      return;
+    }
+    if (existing) {
+      existing.session.close();
+      setTabs((prev) => prev.filter((t) => t.id !== tabId));
+    }
+
+    const peerMatch = recentPeersRef.current.find((p) => normalizeRoomId(p.room_id) === tabId);
+    const label = peerMatch?.name?.trim() || formattedRoom;
 
     const customTurn = hostState?.config.custom_turn_url
       ? {
@@ -213,6 +245,10 @@ export default function App() {
 
     const resolvedKey = params.accessKey || activeAccessKey;
 
+    const updateTab = (updater: (t: SessionTab) => SessionTab) => {
+      setTabs((prev) => prev.map((t) => (t.id === tabId && t.session === sess ? updater(t) : t)));
+    };
+
     const sess = new RemoteSession({
       signalingUrl: params.signalingUrl,
       accessKey: resolvedKey,
@@ -220,9 +256,12 @@ export default function App() {
       pin: params.pin,
       customTurn,
       onStream: (stream) => {
-        setRemoteStream(stream);
-        setConnecting(false);
-        setQuickConnectOpen(false);
+        updateTab((t) => ({
+          ...t,
+          stream,
+          connecting: false,
+          errorText: "",
+        }));
         setRecentPeers((prev) => {
           const next = upsertRecentPeer(prev, {
             roomId: params.roomId,
@@ -236,44 +275,150 @@ export default function App() {
           return next;
         });
       },
-      onStats: (s) => setStats(s),
-      onStateChange: (msg) => setStatusText(msg),
+      onStats: (s) => {
+        updateTab((t) => ({ ...t, stats: s }));
+      },
+      onStateChange: (msg) => {
+        updateTab((t) => ({ ...t, statusText: msg }));
+      },
       onError: (err) => {
-        setErrorText(err);
-        setConnecting(false);
-        setRemoteStream(null);
+        updateTab((t) => ({
+          ...t,
+          errorText: err,
+          connecting: false,
+          stream: null,
+        }));
       },
       onClosed: () => {
-        setConnecting(false);
-        setRemoteStream(null);
-        sessionRef.current = null;
+        updateTab((t) => ({
+          ...t,
+          connecting: false,
+          stream: null,
+        }));
       },
     });
-    sessionRef.current = sess;
+
+    const newTab: SessionTab = {
+      id: tabId,
+      roomId: formattedRoom,
+      label,
+      params: { ...params, accessKey: resolvedKey },
+      session: sess,
+      stream: null,
+      stats: EMPTY_STATS,
+      connecting: true,
+      statusText: "初始化连接...",
+      errorText: "",
+    };
+
+    setTabs((prev) => [...prev.filter((t) => t.id !== tabId), newTab]);
+    setQuickConnectOpen(false);
+    setActiveTabId(tabId);
     await sess.start();
   };
 
-  const handleDisconnect = () => {
-    sessionRef.current?.close();
-    sessionRef.current = null;
-    setRemoteStream(null);
-    setConnecting(false);
+  const handleCloseTab = (tabId: string) => {
+    const target = tabsRef.current.find((t) => t.id === tabId);
+    target?.session.close();
+    const remaining = tabsRef.current.filter((t) => t.id !== tabId);
+    setTabs(remaining);
+    if (activeTabId === tabId) {
+      setActiveTabId(remaining.length > 0 ? remaining[remaining.length - 1].id : "home");
+    }
   };
 
-  if (remoteStream && sessionRef.current) {
-    return (
-      <RemoteStage
-        roomId={activeRoom}
-        stream={remoteStream}
-        session={sessionRef.current}
-        stats={stats}
-        onDisconnect={handleDisconnect}
-      />
-    );
-  }
+  const handleReconnectTab = (tabId: string) => {
+    const target = tabsRef.current.find((t) => t.id === tabId);
+    if (!target) return;
+    const savedParams = target.params;
+    target.session.close();
+    setTabs((prev) => prev.filter((t) => t.id !== tabId));
+    void handleConnect(savedParams);
+  };
+
+  const hasTabs = tabs.length > 0;
+  const showingRemote = activeTabId !== "home" && tabs.some((t) => t.id === activeTabId);
 
   return (
-    <div className="app-shell">
+    <>
+      {hasTabs && (
+        <div className="session-tabbar">
+          <button
+            type="button"
+            className={`session-tab ${activeTabId === "home" ? "active" : ""}`}
+            onClick={() => setActiveTabId("home")}
+            title="返回设备列表连接更多设备"
+          >
+            <span>🏠</span>
+            <span>设备列表</span>
+          </button>
+          <div className="session-tab-list">
+            {tabs.map((tab) => {
+              const isCurrent = activeTabId === tab.id;
+              const dotClass = tab.errorText
+                ? "err"
+                : tab.stream && tab.stats.connectionType !== "CONNECTING"
+                ? "ok"
+                : "warn";
+              return (
+                <div
+                  key={tab.id}
+                  className={`session-tab ${isCurrent ? "active" : ""}`}
+                  onClick={() => setActiveTabId(tab.id)}
+                  title={`${tab.label} (${tab.roomId})`}
+                >
+                  <span className={`session-tab-dot ${dotClass}`} />
+                  <span className="session-tab-label">{tab.label}</span>
+                  <button
+                    type="button"
+                    className="session-tab-close"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleCloseTab(tab.id);
+                    }}
+                    title="断开并关闭此标签页"
+                  >
+                    ×
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+          <button
+            type="button"
+            className="session-tab-add"
+            onClick={() => {
+              setActiveTabId("home");
+              if (desktop) setQuickConnectOpen(true);
+            }}
+            title="新建远程连接"
+          >
+            ＋ 新建连接
+          </button>
+        </div>
+      )}
+
+      {tabs.map((tab) => (
+        <RemoteStage
+          key={tab.id}
+          active={activeTabId === tab.id}
+          hasTabBar={hasTabs}
+          roomId={tab.roomId}
+          label={tab.label}
+          stream={tab.stream}
+          session={tab.session}
+          stats={tab.stats}
+          statusText={tab.statusText}
+          errorText={tab.errorText}
+          onReconnect={() => handleReconnectTab(tab.id)}
+          onDisconnect={() => handleCloseTab(tab.id)}
+        />
+      ))}
+
+      <div
+        className={`app-shell ${hasTabs ? "with-session-tabs" : ""}`}
+        style={{ display: showingRemote ? "none" : undefined }}
+      >
       <header className="topbar">
         <div className="brand">
           <img src="/logo.png" alt="PaneHop" className="brand-icon" style={{ objectFit: "cover" }} />
@@ -333,17 +478,10 @@ export default function App() {
             onOpenPermission={handleOpenPermission}
             onRefreshPermissions={pollHostState}
           />
-          {errorText && !quickConnectOpen && <div className="error-banner">{errorText}</div>}
-          {connecting && !quickConnectOpen && (
-            <div className="badge ok" style={{ marginBottom: 14, padding: "8px 14px" }}>
-              <span className="dot" />
-              正在连接 {activeRoom}：{statusText}
-            </div>
-          )}
           <DeviceListCard
             peers={recentPeers}
             onlineMap={onlineMap}
-            connecting={connecting}
+            connecting={false}
             refreshingPresence={refreshingPresence}
             onRefreshPresence={refreshPresence}
             onQuickConnect={handleQuickConnect}
@@ -362,7 +500,7 @@ export default function App() {
           <DeviceListCard
             peers={recentPeers}
             onlineMap={onlineMap}
-            connecting={connecting}
+            connecting={false}
             refreshingPresence={refreshingPresence}
             onRefreshPresence={refreshPresence}
             onQuickConnect={handleQuickConnect}
@@ -375,9 +513,9 @@ export default function App() {
               defaultSignalingUrl={activeSignalingUrl}
               prefillRoomId={prefillRoomId}
               showSignalingInput={true}
-              connecting={connecting}
-              statusText={statusText}
-              errorText={errorText}
+              connecting={false}
+              statusText=""
+              errorText=""
               onConnect={handleConnect}
             />
           </div>
@@ -386,16 +524,16 @@ export default function App() {
       )}
 
       {quickConnectOpen && desktop && hostState && (
-        <div className="modal-backdrop" onClick={() => !connecting && setQuickConnectOpen(false)}>
+        <div className="modal-backdrop" onClick={() => setQuickConnectOpen(false)}>
           <div className="modal" onClick={(e) => e.stopPropagation()} style={{ padding: 0, background: "transparent", border: "none" }}>
             <ConnectCard
               defaultSignalingUrl={activeSignalingUrl}
               defaultAccessKey={hostState.config.access_key}
               prefillRoomId={prefillRoomId}
               showSignalingInput={false}
-              connecting={connecting}
-              statusText={statusText}
-              errorText={errorText}
+              connecting={false}
+              statusText=""
+              errorText=""
               onConnect={handleConnect}
             />
           </div>
@@ -413,6 +551,7 @@ export default function App() {
           onClose={() => setSettingsOpen(false)}
         />
       )}
-    </div>
+      </div>
+    </>
   );
 }

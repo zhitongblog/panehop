@@ -3,12 +3,37 @@ package signaling
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/panehop/panehop/internal/netutil"
 	"github.com/panehop/panehop/internal/protocol"
 )
+
+// RedactURL strips sensitive query parameters (such as key/token/secret) from a signaling URL
+// so they are never exposed in UI error banners or logs.
+func RedactURL(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		if idx := strings.IndexByte(raw, '?'); idx >= 0 {
+			return raw[:idx]
+		}
+		return raw
+	}
+	q := u.Query()
+	for k := range q {
+		switch strings.ToLower(k) {
+		case "key", "token", "secret", "access_key", "apikey", "api_key":
+			q.Del(k)
+		}
+	}
+	u.RawQuery = q.Encode()
+	return u.String()
+}
 
 // Client manages a persistent WebSocket connection to a PaneHop signaling server.
 type Client struct {
@@ -22,14 +47,16 @@ type Client struct {
 // Dial connects to the given WebSocket signaling endpoint.
 func Dial(ctx context.Context, wsURL string) (*Client, error) {
 	dialer := websocket.Dialer{
-		HandshakeTimeout: 10 * time.Second,
+		Proxy:            http.ProxyFromEnvironment,
+		NetDialContext:   netutil.DialWithDNSFallback,
+		HandshakeTimeout: 12 * time.Second,
 	}
 	conn, _, err := dialer.DialContext(ctx, wsURL, nil)
 	if err != nil {
-		return nil, fmt.Errorf("dial signaling %s: %w", wsURL, err)
+		return nil, fmt.Errorf("dial signaling %s: %w", RedactURL(wsURL), err)
 	}
 	c := &Client{
-		url:    wsURL,
+		url:    RedactURL(wsURL),
 		conn:   conn,
 		closed: make(chan struct{}),
 	}
@@ -47,7 +74,7 @@ func (c *Client) Send(msg protocol.SignalingMessage) error {
 // ReadLoop reads incoming signaling messages until context cancellation or disconnect.
 func (c *Client) ReadLoop(ctx context.Context, onMessage func(protocol.SignalingMessage)) error {
 	go func() {
-		ticker := time.NewTicker(25 * time.Second)
+		ticker := time.NewTicker(15 * time.Second)
 		defer ticker.Stop()
 		for {
 			select {
@@ -63,7 +90,7 @@ func (c *Client) ReadLoop(ctx context.Context, onMessage func(protocol.Signaling
 	}()
 
 	for {
-		_ = c.conn.SetReadDeadline(time.Now().Add(70 * time.Second))
+		_ = c.conn.SetReadDeadline(time.Now().Add(35 * time.Second))
 		var msg protocol.SignalingMessage
 		if err := c.conn.ReadJSON(&msg); err != nil {
 			_ = c.Close()
