@@ -84,14 +84,31 @@ export default function App() {
     };
   }, []);
 
+  const hydratedFromHostRef = useRef(false);
+
   const pollHostState = useCallback(async () => {
     const api = desktopAPI();
     if (!api) return;
     try {
       const st = await api.GetHostState();
       setHostState(st);
-      if (Array.isArray(st.config.recent_peers) && st.config.recent_peers.length > 0) {
-        setRecentPeers(st.config.recent_peers);
+      // Hydrate saved peers from host config.json once on startup; never overwrite
+      // in-memory merged fleet devices on subsequent 2.5s polls.
+      if (!hydratedFromHostRef.current && Array.isArray(st.config.recent_peers) && st.config.recent_peers.length > 0) {
+        hydratedFromHostRef.current = true;
+        const savedPeers = st.config.recent_peers;
+        setRecentPeers((prev) => {
+          const byId = new Map<string, RecentPeer>();
+          for (const p of savedPeers) {
+            const k = normalizeRoomId(p.room_id);
+            if (k) byId.set(k, p);
+          }
+          for (const p of prev) {
+            const k = normalizeRoomId(p.room_id);
+            if (k && !byId.has(k)) byId.set(k, p);
+          }
+          return Array.from(byId.values());
+        });
       }
     } catch {
       // Ignore transient bridge errors
@@ -113,7 +130,8 @@ export default function App() {
     setRefreshingPresence(true);
     try {
       const cloudDevices = await fetchFleetDevices(activeSignalingUrl, activeAccessKey);
-      if (cloudDevices.length > 0) {
+      if (cloudDevices && cloudDevices.length > 0) {
+        const beforeJson = JSON.stringify(recentPeersRef.current);
         const { peers: merged, onlineMap: cloudOnline } = mergeFleetDevices(
           recentPeersRef.current,
           cloudDevices,
@@ -124,13 +142,19 @@ export default function App() {
         );
         setRecentPeers(merged);
         setOnlineMap((prev) => ({ ...prev, ...cloudOnline }));
+        // Persist newly discovered / updated fleet devices so previously seen devices stay saved.
+        if (JSON.stringify(merged) !== beforeJson) {
+          void persistRecentPeers(merged);
+        }
       } else if (recentPeersRef.current.length > 0) {
         const map = await fetchDevicePresence(
           activeSignalingUrl,
           activeAccessKey,
           recentPeersRef.current.map((p) => p.room_id)
         );
-        setOnlineMap(map);
+        if (map !== null) {
+          setOnlineMap((prev) => ({ ...prev, ...map }));
+        }
       }
     } finally {
       setRefreshingPresence(false);

@@ -111,20 +111,27 @@ export interface CloudFleetDevice {
 export async function fetchFleetDevices(
   signalingUrl: string,
   accessKey: string
-): Promise<CloudFleetDevice[]> {
-  if (!signalingUrl) return [];
+): Promise<CloudFleetDevice[] | null> {
+  if (!signalingUrl) return null;
   try {
     const origin = wsToHttpOrigin(signalingUrl);
     const url = new URL(`${origin}/api/devices`);
     if (accessKey.trim()) {
       url.searchParams.set("key", accessKey.trim());
     }
-    const resp = await fetch(url.toString());
-    if (!resp.ok) return [];
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 5000);
+    let resp: Response;
+    try {
+      resp = await fetch(url.toString(), { signal: controller.signal });
+    } finally {
+      window.clearTimeout(timer);
+    }
+    if (!resp.ok) return null;
     const data = (await resp.json()) as { devices?: CloudFleetDevice[] };
     return Array.isArray(data.devices) ? data.devices : [];
   } catch {
-    return [];
+    return null;
   }
 }
 
@@ -212,9 +219,9 @@ export async function fetchDevicePresence(
   signalingUrl: string,
   accessKey: string,
   roomIds: string[]
-): Promise<Record<string, boolean>> {
+): Promise<Record<string, boolean> | null> {
   const cleaned = roomIds.map((id) => normalizeRoomId(id)).filter(Boolean);
-  if (!signalingUrl || cleaned.length === 0) return {};
+  if (!signalingUrl || cleaned.length === 0) return null;
 
   try {
     const origin = wsToHttpOrigin(signalingUrl);
@@ -223,11 +230,18 @@ export async function fetchDevicePresence(
     if (accessKey.trim()) {
       url.searchParams.set("key", accessKey.trim());
     }
-    const resp = await fetch(url.toString());
-    if (!resp.ok) return {};
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 5000);
+    let resp: Response;
+    try {
+      resp = await fetch(url.toString(), { signal: controller.signal });
+    } finally {
+      window.clearTimeout(timer);
+    }
+    if (!resp.ok) return null;
     const data = (await resp.json()) as { online?: Record<string, boolean> };
     return data.online ?? {};
   } catch {
-    return {};
+    return null;
   }
 }
