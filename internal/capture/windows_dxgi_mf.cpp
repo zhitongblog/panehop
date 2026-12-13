@@ -209,7 +209,7 @@ static bool init_mf_h264_encoder(int width, int height, int fps, int bitrate_kbp
         VARIANT gop;
         VariantInit(&gop);
         gop.vt = VT_UI4;
-        gop.ulVal = (ULONG)(fps * 10);
+        gop.ulVal = (ULONG)(fps * 2);
         codec_api->SetValue(&CODECAPI_AVEncMPVGOPSize, &gop);
 
         VARIANT bframes;
@@ -426,6 +426,8 @@ static void win_capture_loop(PaneHopWinSession *s) {
     const int64_t frame_dur_100ns = 10000000LL / (s->fps > 0 ? s->fps : 30);
     const int64_t frame_dur_ns = 1000000000LL / (s->fps > 0 ? s->fps : 30);
     int64_t sample_time = 0;
+    bool has_nv12_cache = false;
+    ULONGLONG last_encode_ts = 0;
 
     while (InterlockedCompareExchange(&s->running, 1, 1) != 0) {
         ULONGLONG t0 = GetTickCount64();
@@ -457,6 +459,7 @@ static void win_capture_loop(PaneHopWinSession *s) {
         }
 
         bool got_frame = false;
+        bool dxgi_static = false;
         if (use_dxgi && dupl != nullptr) {
             IDXGIResource *res = nullptr;
             DXGI_OUTDUPL_FRAME_INFO info;
@@ -479,6 +482,7 @@ static void win_capture_loop(PaneHopWinSession *s) {
                         if (SUCCEEDED(d3d_ctx->Map(staging, 0, D3D11_MAP_READ, 0, &mapped))) {
                             bgra_to_nv12((const uint8_t *)mapped.pData, (int)mapped.RowPitch, enc_w, enc_h, nv12_buf);
                             d3d_ctx->Unmap(staging, 0);
+                            has_nv12_cache = true;
                             got_frame = true;
                         }
                     }
@@ -486,6 +490,13 @@ static void win_capture_loop(PaneHopWinSession *s) {
                 }
                 safe_release(&res);
                 dupl->ReleaseFrame();
+            } else if (hr == DXGI_ERROR_WAIT_TIMEOUT) {
+                // Screen is static: do NOT thrash GDI StretchBlt at 30fps!
+                // Reuse cached NV12 only when a keyframe is requested or every 500ms as keepalive.
+                dxgi_static = true;
+                if (has_nv12_cache && (InterlockedCompareExchange(&s->force_keyframe, 0, 0) != 0 || (t0 - last_encode_ts >= 500))) {
+                    got_frame = true;
+                }
             } else if (hr == DXGI_ERROR_ACCESS_LOST) {
                 safe_release(&staging);
                 safe_release(&dupl);
@@ -496,14 +507,16 @@ static void win_capture_loop(PaneHopWinSession *s) {
             }
         }
 
-        if (!got_frame) {
+        if (!got_frame && (!dxgi_static || !has_nv12_cache)) {
             if (capture_gdi_bgra(enc_w, enc_h, bgra_buf)) {
                 bgra_to_nv12(bgra_buf, enc_w * 4, enc_w, enc_h, nv12_buf);
+                has_nv12_cache = true;
                 got_frame = true;
             }
         }
 
         if (got_frame) {
+            last_encode_ts = t0;
             if (InterlockedExchange(&s->force_keyframe, 0) != 0 && codec_api != nullptr) {
                 VARIANT kf;
                 VariantInit(&kf);

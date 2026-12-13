@@ -65,6 +65,7 @@ func newViewerSession(
 	readOnly bool,
 	onKeyframe func(),
 	onSetResolution func(w, h int, restore bool),
+	onSetQuality func(bitrateKbps, fps, maxW, maxH int),
 	onClosed func(peerID string),
 ) (*viewerSession, error) {
 	se := webrtc.SettingEngine{}
@@ -165,6 +166,10 @@ func newViewerSession(
 		case protocol.ControlSetResolution:
 			if !readOnly && onSetResolution != nil {
 				go onSetResolution(ctrl.Width, ctrl.Height, ctrl.Restore)
+			}
+		case protocol.ControlSetQuality:
+			if onSetQuality != nil {
+				go onSetQuality(ctrl.BitrateKbps, ctrl.FPS, ctrl.Width, ctrl.Height)
 			}
 		case protocol.ControlReleaseKeys:
 			if !readOnly && injector != nil {
@@ -282,6 +287,16 @@ func (vs *viewerSession) WriteSample(s media.Sample) error {
 		return nil
 	}
 	return vs.videoTrack.WriteSample(s)
+}
+
+func (vs *viewerSession) IsConnected() bool {
+	vs.mu.Lock()
+	closed := vs.closed
+	vs.mu.Unlock()
+	if closed || vs.pc == nil {
+		return false
+	}
+	return vs.pc.ConnectionState() == webrtc.PeerConnectionStateConnected
 }
 
 func (vs *viewerSession) Close() {

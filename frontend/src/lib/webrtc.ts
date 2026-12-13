@@ -446,6 +446,10 @@ export class RemoteSession {
 
     ws.onerror = () => {
       if (this.ws !== ws) return;
+      // Once WebRTC media/control is connected, signaling WS is no longer needed.
+      if (this.pc === pc && pc.connectionState === "connected") {
+        return;
+      }
       if (this.hasConnectedOnce && this.scheduleReconnect("信令连接中断")) {
         return;
       }
@@ -468,6 +472,10 @@ export class RemoteSession {
       }
 
       if (msg.type === "peer_left") {
+        // Ignore transient signaling WS blips on the host while WebRTC media is actively connected.
+        if (this.pc === pc && pc.connectionState === "connected") {
+          return;
+        }
         if (this.hasConnectedOnce && this.scheduleReconnect("被控端暂时离线")) {
           return;
         }

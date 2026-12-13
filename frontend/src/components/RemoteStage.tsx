@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { mapVideoCoordinates } from "../lib/input";
 import type { RemoteSession, StreamStats } from "../lib/webrtc";
-import { StatsHUD } from "./StatsHUD";
+import { StatsHUD, type QualityPreset } from "./StatsHUD";
 
 interface Props {
   active: boolean;
@@ -37,6 +37,7 @@ export const RemoteStage: React.FC<Props> = ({
   const [videoReady, setVideoReady] = useState(false);
   const [privacyScreen, setPrivacyScreen] = useState(false);
   const [matchResolution, setMatchResolution] = useState(false);
+  const [quality, setQuality] = useState<QualityPreset>("balanced");
 
   useEffect(() => {
     setVideoReady(false);
@@ -152,10 +153,22 @@ export const RemoteStage: React.FC<Props> = ({
         stats={stats}
         privacyScreen={privacyScreen}
         matchResolution={matchResolution}
+        quality={quality}
         onTogglePrivacy={() => {
           const next = !privacyScreen;
           setPrivacyScreen(next);
           session.sendControl({ t: "privacy_screen", enabled: next });
+        }}
+        onCycleQuality={() => {
+          const order: QualityPreset[] = ["balanced", "smooth", "hd"];
+          const next = order[(order.indexOf(quality) + 1) % order.length];
+          setQuality(next);
+          const presets: Record<QualityPreset, { bitrate_kbps: number; fps: number; w: number; h: number }> = {
+            smooth: { bitrate_kbps: 1200, fps: 24, w: 1280, h: 720 },
+            balanced: { bitrate_kbps: 2500, fps: 30, w: 1920, h: 1080 },
+            hd: { bitrate_kbps: 5000, fps: 30, w: 2560, h: 1440 },
+          };
+          session.sendControl({ t: "set_quality", ...presets[next] });
         }}
         onToggleResolution={() => {
           const next = !matchResolution;

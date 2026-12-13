@@ -1,13 +1,17 @@
 import React, { useEffect, useState } from "react";
 import type { StreamStats } from "../lib/webrtc";
 
+export type QualityPreset = "smooth" | "balanced" | "hd";
+
 interface Props {
   roomId: string;
   stats: StreamStats;
   privacyScreen: boolean;
   matchResolution: boolean;
+  quality: QualityPreset;
   onTogglePrivacy: () => void;
   onToggleResolution: () => void;
+  onCycleQuality: () => void;
   onKeyframe: () => void;
   onFullscreen: () => void;
   onDisconnect: () => void;
@@ -18,8 +22,10 @@ export const StatsHUD: React.FC<Props> = ({
   stats,
   privacyScreen,
   matchResolution,
+  quality,
   onTogglePrivacy,
   onToggleResolution,
+  onCycleQuality,
   onKeyframe,
   onFullscreen,
   onDisconnect,
@@ -66,6 +72,14 @@ export const StatsHUD: React.FC<Props> = ({
           <span className="hud-metric">{stats.rttMs} ms</span>
           <span className="hud-metric">{stats.fps} fps</span>
           <span className="hud-metric">{stats.bitrateMbps} Mbps</span>
+          <button
+            className="btn"
+            style={{ padding: "4px 9px" }}
+            onClick={onCycleQuality}
+            title="切换画质档位（弱网/TURN中转推荐「流畅」更稳更低延迟）"
+          >
+            {quality === "smooth" ? "画质:流畅" : quality === "hd" ? "画质:高清" : "画质:均衡"}
+          </button>
           <button
             className={`btn ${matchResolution ? "btn-primary" : ""}`}
             style={{ padding: "4px 9px" }}

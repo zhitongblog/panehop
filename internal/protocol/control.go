@@ -15,6 +15,7 @@ const (
 	ControlClipboardSet    ControlType = "clipboard_set"
 	ControlPrivacyScreen   ControlType = "privacy_screen"
 	ControlSetResolution   ControlType = "set_resolution"
+	ControlSetQuality      ControlType = "set_quality"
 	ControlPing            ControlType = "ping"
 	ControlPong            ControlType = "pong"
 )
@@ -57,8 +58,10 @@ type ControlMessage struct {
 	// Optional boolean flag for toggle controls such as privacy_screen.
 	Enabled bool `json:"enabled,omitempty"`
 
-	// Target display resolution (logical pixels) for set_resolution.
-	Width   int  `json:"w,omitempty"`
-	Height  int  `json:"h,omitempty"`
-	Restore bool `json:"restore,omitempty"`
+	// Target display resolution (logical pixels) for set_resolution / max cap for set_quality.
+	Width       int  `json:"w,omitempty"`
+	Height      int  `json:"h,omitempty"`
+	Restore     bool `json:"restore,omitempty"`
+	BitrateKbps int  `json:"bitrate_kbps,omitempty"`
+	FPS         int  `json:"fps,omitempty"`
 }

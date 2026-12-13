@@ -81,16 +81,20 @@ func New(opts Options) *Agent {
 }
 
 // Run connects to the signaling server and keeps reconnecting until ctx is cancelled.
+// Signaling disconnects NEVER tear down already-established WebRTC P2P/TURN sessions.
 func (a *Agent) Run(ctx context.Context) error {
 	backoff := time.Second
 	for {
-		err := a.runOnce(ctx)
+		wasConnected, err := a.runOnce(ctx)
 		if ctx.Err() != nil {
 			a.stopAllSessions()
 			return ctx.Err()
 		}
+		if wasConnected {
+			backoff = time.Second
+		}
 		a.setStatus(false, errString(err))
-		log.Printf("[panehop] signaling disconnected (%v), retrying in %s", err, backoff)
+		log.Printf("[panehop] signaling disconnected (%v), retrying in %s (keeping active WebRTC sessions alive)", err, backoff)
 
 		select {
 		case <-ctx.Done():
@@ -104,10 +108,10 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 }
 
-func (a *Agent) runOnce(ctx context.Context) error {
+func (a *Agent) runOnce(ctx context.Context) (bool, error) {
 	client, err := signaling.Dial(ctx, a.opts.SignalingURL)
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	a.mu.Lock()
@@ -115,7 +119,11 @@ func (a *Agent) runOnce(ctx context.Context) error {
 	a.mu.Unlock()
 	defer func() {
 		_ = client.Close()
-		a.stopAllSessions()
+		a.mu.Lock()
+		if a.sigClient == client {
+			a.sigClient = nil
+		}
+		a.mu.Unlock()
 	}()
 
 	var metaPayload json.RawMessage
@@ -130,12 +138,17 @@ func (a *Agent) runOnce(ctx context.Context) error {
 		Payload: metaPayload,
 	})
 	if err != nil {
-		return err
+		return false, err
 	}
 
-	return client.ReadLoop(ctx, func(msg protocol.SignalingMessage) {
+	registered := false
+	err = client.ReadLoop(ctx, func(msg protocol.SignalingMessage) {
+		if msg.Type == protocol.TypeRegistered {
+			registered = true
+		}
 		a.handleSignaling(ctx, client, msg)
 	})
+	return registered, err
 }
 
 func (a *Agent) handleSignaling(ctx context.Context, client *signaling.Client, msg protocol.SignalingMessage) {
@@ -174,6 +187,15 @@ func (a *Agent) handleSignaling(ctx context.Context, client *signaling.Client, m
 		}
 
 	case protocol.TypePeerLeft:
+		// If WebRTC media/ICE is already connected, ignore transient signaling WS drops;
+		// real disconnects are handled by PeerConnectionStateFailed / Closed.
+		a.mu.Lock()
+		vs := a.sessions[msg.PeerID]
+		a.mu.Unlock()
+		if vs != nil && vs.IsConnected() {
+			log.Printf("[panehop] ignoring signaling peer_left for %s (WebRTC still connected)", msg.PeerID)
+			return
+		}
 		a.removeSession(msg.PeerID)
 
 	case protocol.TypeError:
@@ -197,6 +219,7 @@ func (a *Agent) startViewerSession(ctx context.Context, client *signaling.Client
 		a.opts.ReadOnly,
 		func() { a.requestKeyframe() },
 		func(w, h int, restore bool) { a.applyResolution(ctx, w, h, restore) },
+		func(bitrateKbps, fps, maxW, maxH int) { a.applyQuality(ctx, bitrateKbps, fps, maxW, maxH) },
 		func(id string) { a.removeSession(id) },
 	)
 	if err != nil {
@@ -315,6 +338,28 @@ func (a *Agent) applyResolution(parentCtx context.Context, w, h int, restore boo
 		return
 	case <-time.After(350 * time.Millisecond):
 	}
+	a.restartCapture(parentCtx)
+}
+
+func (a *Agent) applyQuality(parentCtx context.Context, bitrateKbps, fps, maxW, maxH int) {
+	a.mu.Lock()
+	cfg := a.opts.CaptureCfg
+	if bitrateKbps >= 500 && bitrateKbps <= 12000 {
+		cfg.BitrateKbps = bitrateKbps
+	}
+	if fps >= 10 && fps <= 60 {
+		cfg.FPS = fps
+	}
+	if maxW >= 640 && maxW <= 3840 {
+		cfg.MaxWidth = maxW
+	}
+	if maxH >= 360 && maxH <= 2160 {
+		cfg.MaxHeight = maxH
+	}
+	a.opts.CaptureCfg = cfg
+	a.mu.Unlock()
+
+	log.Printf("[panehop] quality updated: %dx%d @ %dfps, %d kbps", cfg.MaxWidth, cfg.MaxHeight, cfg.FPS, cfg.BitrateKbps)
 	a.restartCapture(parentCtx)
 }
 
