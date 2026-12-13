@@ -40,7 +40,7 @@ export interface PermissionStatus {
   platform: string;
 }
 
-export const APP_VERSION = "0.6.2";
+export const APP_VERSION = "0.6.3";
 
 export interface HostState {
   version?: string;
@@ -52,6 +52,8 @@ export interface HostState {
   active_viewers: number;
   last_error: string;
   permissions: PermissionStatus;
+  system_service_installed?: boolean;
+  system_service_running?: boolean;
   config: AppConfig;
 }
 
@@ -64,6 +66,8 @@ interface WailsAppAPI {
   ApplyJoinLink(raw: string): Promise<HostState>;
   OpenPrivacySettings(kind: string): Promise<void>;
   CheckPermissions(): Promise<PermissionStatus>;
+  InstallSystemService(): Promise<HostState>;
+  UninstallSystemService(): Promise<HostState>;
 }
 
 declare global {

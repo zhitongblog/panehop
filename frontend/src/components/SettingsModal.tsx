@@ -3,12 +3,13 @@ import { desktopAPI, type AppConfig, type HostState } from "../lib/bridge";
 
 interface Props {
   config: AppConfig;
+  hostState?: HostState;
   onSave: (cfg: AppConfig) => Promise<void>;
   onImported?: (st: HostState) => void;
   onClose: () => void;
 }
 
-export const SettingsModal: React.FC<Props> = ({ config, onSave, onImported, onClose }) => {
+export const SettingsModal: React.FC<Props> = ({ config, hostState, onSave, onImported, onClose }) => {
   const [draft, setDraft] = useState<AppConfig>({
     keep_awake: true,
     privacy_screen: false,
@@ -18,6 +19,48 @@ export const SettingsModal: React.FC<Props> = ({ config, onSave, onImported, onC
   const [saving, setSaving] = useState(false);
   const [joinInput, setJoinInput] = useState("");
   const [joinFeedback, setJoinFeedback] = useState("");
+  const [svcBusy, setSvcBusy] = useState(false);
+  const [svcMsg, setSvcMsg] = useState("");
+
+  const isWindowsHost = hostState?.permissions?.platform === "windows";
+  const svcRunning = Boolean(hostState?.system_service_running);
+  const svcInstalled = Boolean(hostState?.system_service_installed);
+
+  const handleInstallService = async () => {
+    const api = desktopAPI();
+    if (!api?.InstallSystemService) return;
+    setSvcBusy(true);
+    setSvcMsg("");
+    try {
+      const st = await api.InstallSystemService();
+      onImported?.(st);
+      setSvcMsg(
+        st.system_service_running
+          ? "已开启 SYSTEM 系统服务，现在可直接操作 UAC 管理员弹窗与锁屏！"
+          : "已触发安装，如刚点过 UAC 允许请稍等 2 秒刷新。"
+      );
+    } catch (err) {
+      setSvcMsg(`安装失败：${String(err)}`);
+    } finally {
+      setSvcBusy(false);
+    }
+  };
+
+  const handleUninstallService = async () => {
+    const api = desktopAPI();
+    if (!api?.UninstallSystemService) return;
+    setSvcBusy(true);
+    setSvcMsg("");
+    try {
+      const st = await api.UninstallSystemService();
+      onImported?.(st);
+      setSvcMsg("已卸载系统服务，已切回普通桌面模式。");
+    } catch (err) {
+      setSvcMsg(`卸载失败：${String(err)}`);
+    } finally {
+      setSvcBusy(false);
+    }
+  };
 
   const handleCopyJoinLink = async () => {
     const api = desktopAPI();
@@ -95,6 +138,69 @@ export const SettingsModal: React.FC<Props> = ({ config, onSave, onImported, onC
         </div>
 
         <form onSubmit={handleSave}>
+          {isWindowsHost && (
+            <div
+              style={{
+                background: svcRunning ? "rgba(34,197,94,0.08)" : "rgba(59,130,246,0.08)",
+                border: svcRunning ? "1px solid rgba(34,197,94,0.35)" : "1px solid rgba(59,130,246,0.32)",
+                borderRadius: 10,
+                padding: "12px 14px",
+                marginBottom: 14,
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+                <div>
+                  <div style={{ fontSize: 13, fontWeight: 600, color: svcRunning ? "#4ade80" : "#93c5fd" }}>
+                    {svcRunning
+                      ? "🛡️ UAC 管理员授权支持：已开启（SYSTEM 服务运行中）"
+                      : "🛡️ Windows UAC 管理员授权支持（防止授权黑屏/点不动）"}
+                  </div>
+                  <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 3 }}>
+                    {svcRunning
+                      ? "后台 SYSTEM 服务已接管被控端，可直接查看并点击 UAC 弹窗与锁屏界面。"
+                      : "安装 PaneHop 为 Windows 系统服务后，弹出管理员授权（UAC）时不会黑屏且可直接点击「是」。"}
+                  </div>
+                </div>
+                <div className="row" style={{ gap: 6, flexShrink: 0 }}>
+                  {!svcRunning ? (
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      disabled={svcBusy}
+                      onClick={handleInstallService}
+                    >
+                      {svcBusy ? "安装中..." : "一键开启"}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn btn-danger"
+                      disabled={svcBusy}
+                      onClick={handleUninstallService}
+                    >
+                      {svcBusy ? "卸载中..." : "关闭服务"}
+                    </button>
+                  )}
+                  {svcInstalled && !svcRunning && (
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={svcBusy}
+                      onClick={handleUninstallService}
+                    >
+                      卸载
+                    </button>
+                  )}
+                </div>
+              </div>
+              {svcMsg && (
+                <div style={{ fontSize: 12, color: "#cbd5e1", marginTop: 8 }}>
+                  {svcMsg}
+                </div>
+              )}
+            </div>
+          )}
+
           <div
             style={{
               background: "rgba(255,175,80,0.06)",

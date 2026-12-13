@@ -163,6 +163,12 @@ func OpenStore(path string) (*Store, error) {
 }
 
 // Get returns a copy of the current configuration.
+func (s *Store) Path() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.path
+}
+
 func (s *Store) Get() AppConfig {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

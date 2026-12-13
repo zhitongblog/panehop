@@ -23,24 +23,27 @@ import (
 	"github.com/panehop/panehop/internal/protocol"
 	"github.com/panehop/panehop/internal/signaling"
 	"github.com/panehop/panehop/internal/tray"
+	"github.com/panehop/panehop/internal/winservice"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 // AppVersion is the current PaneHop desktop application version shown in the UI.
-var AppVersion = "0.6.2"
+var AppVersion = "0.6.3"
 
 // HostState is returned to the Wails desktop frontend.
 type HostState struct {
-	Version         string                 `json:"version"`
-	DeviceID        string                 `json:"device_id"`
-	PIN             string                 `json:"pin"`
-	Connected       bool                   `json:"connected"`
-	SignalingURL    string                 `json:"signaling_url"`
-	LocalBrowserURL string                 `json:"local_browser_url"`
-	ActiveViewers   int                    `json:"active_viewers"`
-	LastError       string                 `json:"last_error"`
-	Permissions     input.PermissionStatus `json:"permissions"`
-	Config          config.AppConfig       `json:"config"`
+	Version                string                 `json:"version"`
+	DeviceID               string                 `json:"device_id"`
+	PIN                    string                 `json:"pin"`
+	Connected              bool                   `json:"connected"`
+	SignalingURL           string                 `json:"signaling_url"`
+	LocalBrowserURL        string                 `json:"local_browser_url"`
+	ActiveViewers          int                    `json:"active_viewers"`
+	LastError              string                 `json:"last_error"`
+	Permissions            input.PermissionStatus `json:"permissions"`
+	SystemServiceInstalled bool                   `json:"system_service_installed"`
+	SystemServiceRunning   bool                   `json:"system_service_running"`
+	Config                 config.AppConfig       `json:"config"`
 }
 
 // App binds Go backend capabilities into the Wails v2 desktop window.
@@ -142,6 +145,20 @@ func (a *App) restartAgent() {
 	}
 
 	wsURL := cfg.SignalingURL
+	// When the LocalSystem PaneHopAgent service is running on Windows, let it own the host
+	// signaling registration exclusively so it never collides with this unprivileged GUI process.
+	if winservice.IsRunning() && !cfg.UseLocalMode && wsURL != "" {
+		a.localURL = ice.WebSocketToHTTP(wsURL)
+		a.status = agent.StatusSnapshot{
+			Connected:    true,
+			SignalingURL: wsURL,
+			DeviceID:     protocol.FormatRoomID(cfg.DeviceID),
+			LastError:    "",
+		}
+		a.mu.Unlock()
+		return
+	}
+
 	if cfg.UseLocalMode || wsURL == "" {
 		port := cfg.LocalPort
 		if port <= 0 {
@@ -251,18 +268,62 @@ func (a *App) GetHostState() HostState {
 		cfg = a.store.Get()
 	}
 
-	return HostState{
-		Version:         AppVersion,
-		DeviceID:        protocol.FormatRoomID(cfg.DeviceID),
-		PIN:             a.pin,
-		Connected:       a.status.Connected,
-		SignalingURL:    a.status.SignalingURL,
-		LocalBrowserURL: a.localURL,
-		ActiveViewers:   a.status.ActiveViewers,
-		LastError:       a.status.LastError,
-		Permissions:     input.CheckPermissions(),
-		Config:          cfg,
+	svcInstalled := winservice.IsInstalled()
+	svcRunning := winservice.IsRunning()
+	connected := a.status.Connected
+	if svcRunning {
+		connected = true
 	}
+
+	return HostState{
+		Version:                AppVersion,
+		DeviceID:               protocol.FormatRoomID(cfg.DeviceID),
+		PIN:                    a.pin,
+		Connected:              connected,
+		SignalingURL:           a.status.SignalingURL,
+		LocalBrowserURL:        a.localURL,
+		ActiveViewers:          a.status.ActiveViewers,
+		LastError:              a.status.LastError,
+		Permissions:            input.CheckPermissions(),
+		SystemServiceInstalled: svcInstalled,
+		SystemServiceRunning:   svcRunning,
+		Config:                 cfg,
+	}
+}
+
+// InstallSystemService triggers a one-time Windows UAC elevation to install and start
+// PaneHop.exe as a LocalSystem service (enabling UAC Secure Desktop & lock screen control).
+func (a *App) InstallSystemService() (HostState, error) {
+	a.mu.Lock()
+	if a.agentStop != nil {
+		a.agentStop()
+		a.agentStop = nil
+	}
+	cfgPath := ""
+	if a.store != nil {
+		cfgPath = a.store.Path()
+	}
+	a.mu.Unlock()
+
+	var args []string
+	if cfgPath != "" {
+		args = append(args, "--config", cfgPath)
+	}
+	if err := winservice.InstallElevated(args); err != nil {
+		a.restartAgent()
+		return a.GetHostState(), err
+	}
+	a.restartAgent()
+	return a.GetHostState(), nil
+}
+
+// UninstallSystemService removes the LocalSystem Windows service and falls back to the GUI agent.
+func (a *App) UninstallSystemService() (HostState, error) {
+	if err := winservice.UninstallElevated(); err != nil {
+		return a.GetHostState(), err
+	}
+	a.restartAgent()
+	return a.GetHostState(), nil
 }
 
 // RefreshPIN rotates the 6-digit access PIN and re-registers with signaling.

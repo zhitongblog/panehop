@@ -104,13 +104,54 @@ func DialWithDNSFallback(ctx context.Context, network, addr string) (net.Conn, e
 	return nil, err
 }
 
-// NewHTTPClient returns an http.Client configured with proxy support and DNS-fallback dialing.
+type proxyFallbackTransport struct {
+	proxied *http.Transport
+	direct  *http.Transport
+}
+
+func (t *proxyFallbackTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.proxied.RoundTrip(req)
+	if err == nil || req.Context().Err() != nil {
+		return resp, err
+	}
+	p, pErr := http.ProxyFromEnvironment(req)
+	if pErr != nil || p == nil {
+		return nil, err
+	}
+	if req.Body != nil && req.GetBody == nil {
+		return nil, err
+	}
+	retryReq := req.Clone(req.Context())
+	if req.GetBody != nil {
+		body, bErr := req.GetBody()
+		if bErr != nil {
+			return nil, err
+		}
+		retryReq.Body = body
+	}
+	directResp, directErr := t.direct.RoundTrip(retryReq)
+	if directErr == nil {
+		return directResp, nil
+	}
+	return nil, err
+}
+
+// NewHTTPClient returns an http.Client configured with proxy support (auto-falling back to direct
+// if a local proxy port is closed) and DNS-fallback dialing.
 func NewHTTPClient(timeout time.Duration) *http.Client {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.Proxy = http.ProxyFromEnvironment
-	transport.DialContext = DialWithDNSFallback
+	proxied := http.DefaultTransport.(*http.Transport).Clone()
+	proxied.Proxy = http.ProxyFromEnvironment
+	proxied.DialContext = DialWithDNSFallback
+
+	direct := http.DefaultTransport.(*http.Transport).Clone()
+	direct.Proxy = nil
+	direct.DialContext = DialWithDNSFallback
+
 	return &http.Client{
-		Timeout:   timeout,
-		Transport: transport,
+		Timeout: timeout,
+		Transport: &proxyFallbackTransport{
+			proxied: proxied,
+			direct:  direct,
+		},
 	}
 }

@@ -567,6 +567,7 @@ export default function App() {
       {settingsOpen && hostState && (
         <SettingsModal
           config={hostState.config}
+          hostState={hostState}
           onSave={handleSaveConfig}
           onImported={(st) => {
             setHostState(st);

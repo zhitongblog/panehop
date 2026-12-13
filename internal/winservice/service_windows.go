@@ -21,7 +21,9 @@ const ServiceName = "PaneHopAgent"
 
 var (
 	kernel32                       = windows.NewLazySystemDLL("kernel32.dll")
+	shell32                        = windows.NewLazySystemDLL("shell32.dll")
 	procWTSGetActiveConsoleSession = kernel32.NewProc("WTSGetActiveConsoleSessionId")
+	procShellExecuteW              = shell32.NewProc("ShellExecuteW")
 )
 
 type serviceHandler struct {
@@ -67,6 +69,121 @@ func (h *serviceHandler) Execute(_ []string, r <-chan svc.ChangeRequest, s chan<
 func IsWindowsService() bool {
 	ok, err := svc.IsWindowsService()
 	return err == nil && ok
+}
+
+// IsInstalled reports whether the PaneHopAgent Windows Service is registered in SCM.
+// Uses read-only access so unprivileged GUI processes can query it safely.
+func IsInstalled() bool {
+	hSCM, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
+	if err != nil {
+		return false
+	}
+	defer windows.CloseServiceHandle(hSCM)
+	namePtr, err := windows.UTF16PtrFromString(ServiceName)
+	if err != nil {
+		return false
+	}
+	hSvc, err := windows.OpenService(hSCM, namePtr, windows.SERVICE_QUERY_STATUS)
+	if err != nil {
+		return false
+	}
+	_ = windows.CloseServiceHandle(hSvc)
+	return true
+}
+
+// IsRunning reports whether the PaneHopAgent Windows Service is currently running.
+func IsRunning() bool {
+	hSCM, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
+	if err != nil {
+		return false
+	}
+	defer windows.CloseServiceHandle(hSCM)
+	namePtr, err := windows.UTF16PtrFromString(ServiceName)
+	if err != nil {
+		return false
+	}
+	hSvc, err := windows.OpenService(hSCM, namePtr, windows.SERVICE_QUERY_STATUS)
+	if err != nil {
+		return false
+	}
+	defer windows.CloseServiceHandle(hSvc)
+	var st windows.SERVICE_STATUS
+	if err := windows.QueryServiceStatus(hSvc, &st); err != nil {
+		return false
+	}
+	return st.CurrentState == windows.SERVICE_RUNNING || st.CurrentState == windows.SERVICE_START_PENDING
+}
+
+func shellExecuteRunAs(exe string, args []string) error {
+	verbPtr, err := windows.UTF16PtrFromString("runas")
+	if err != nil {
+		return err
+	}
+	exePtr, err := windows.UTF16PtrFromString(exe)
+	if err != nil {
+		return err
+	}
+	escaped := make([]string, 0, len(args))
+	for _, a := range args {
+		escaped = append(escaped, syscall.EscapeArg(a))
+	}
+	paramsPtr, err := windows.UTF16PtrFromString(strings.Join(escaped, " "))
+	if err != nil {
+		return err
+	}
+	ret, _, callErr := procShellExecuteW.Call(
+		0,
+		uintptr(unsafe.Pointer(verbPtr)),
+		uintptr(unsafe.Pointer(exePtr)),
+		uintptr(unsafe.Pointer(paramsPtr)),
+		0,
+		0, // SW_HIDE
+	)
+	if ret <= 32 {
+		return fmt.Errorf("UAC elevation failed or cancelled (code %d: %v)", ret, callErr)
+	}
+	return nil
+}
+
+// InstallElevated prompts Windows UAC once to install and start the current executable as
+// the LocalSystem PaneHopAgent service (enabling UAC Secure Desktop & lock screen control).
+func InstallElevated(args []string) error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	fullArgs := append([]string{"--install-service"}, args...)
+	if err := shellExecuteRunAs(exe, fullArgs); err != nil {
+		return err
+	}
+	// Wait briefly for the elevated helper to register & start the service.
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		if IsRunning() {
+			return nil
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+	return nil
+}
+
+// UninstallElevated prompts Windows UAC once to stop and remove the PaneHopAgent service.
+func UninstallElevated() error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	if err := shellExecuteRunAs(exe, []string{"--uninstall-service"}); err != nil {
+		return err
+	}
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		if !IsInstalled() {
+			return nil
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+	return nil
 }
 
 // Run runs the provided blocking agent function under Windows Service Control Manager.
@@ -229,7 +346,7 @@ func RunSessionSupervisor(workerArgs []string) error {
 	})
 }
 
-// Install registers the current executable as an automatic Windows Service.
+// Install registers (or replaces) the current executable as an automatic LocalSystem Windows Service.
 func Install(args []string) error {
 	exe, err := os.Executable()
 	if err != nil {
@@ -242,13 +359,16 @@ func Install(args []string) error {
 	defer m.Disconnect()
 
 	if existing, err := m.OpenService(ServiceName); err == nil {
+		_, _ = existing.Control(svc.Stop)
+		time.Sleep(800 * time.Millisecond)
+		_ = existing.Delete()
 		existing.Close()
-		return fmt.Errorf("service %s already exists; run --uninstall-service first", ServiceName)
+		time.Sleep(500 * time.Millisecond)
 	}
 
 	s, err := m.CreateService(ServiceName, exe, mgr.Config{
 		DisplayName: "PaneHop Remote Desktop Agent",
-		Description: "Open-source P2P remote desktop host service for unattended access.",
+		Description: "Open-source P2P remote desktop host service with UAC Secure Desktop support.",
 		StartType:   mgr.StartAutomatic,
 	}, args...)
 	if err != nil {

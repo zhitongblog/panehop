@@ -16,6 +16,9 @@ import (
 var assets embed.FS
 
 func main() {
+	if handleServiceCLI() {
+		return
+	}
 	app := NewApp(assets)
 
 	err := wails.Run(&options.App{

@@ -2,8 +2,12 @@ package signaling
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/panehop/panehop/internal/ice"
 )
 
 func TestRedactURL(t *testing.T) {
@@ -50,4 +54,22 @@ func TestDialRedactsSecretOnError(t *testing.T) {
 	if !strings.Contains(err.Error(), "wss://panehop.doaipm.com/ws") {
 		t.Fatalf("expected redacted base url in error, got: %v", err)
 	}
+}
+
+func TestDialFallsBackToDirectWhenProxyRefused(t *testing.T) {
+	srv := NewServer(ice.Options{})
+	ts := httptest.NewServer(srv.Handler(nil))
+	defer ts.Close()
+
+	// Point HTTP_PROXY at a closed local port (simulating Clash/VPN proxy shut down).
+	t.Setenv("HTTP_PROXY", "http://127.0.0.1:1")
+	t.Setenv("NO_PROXY", "")
+
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws"
+	client, err := Dial(context.Background(), wsURL)
+	if err != nil {
+		t.Fatalf("expected Dial to fall back to direct when proxy is refused, got: %v", err)
+	}
+	_ = client.Close()
+	_ = http.StatusOK
 }
