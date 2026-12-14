@@ -4,6 +4,7 @@ import {
   defaultBrowserSignalingURL,
   desktopAPI,
   isDesktopApp,
+  writeLocalClipboard,
   type AppConfig,
   type HostState,
   type RecentPeer,
@@ -47,6 +48,7 @@ interface SessionTab {
   id: string;
   roomId: string;
   label: string;
+  remoteOS: "windows" | "macos" | "linux";
   params: ConnectParams;
   session: RemoteSession;
   stream: MediaStream | null;
@@ -258,6 +260,7 @@ export default function App() {
 
     const peerMatch = recentPeersRef.current.find((p) => normalizeRoomId(p.room_id) === tabId);
     const label = peerMatch?.name?.trim() || formattedRoom;
+    const remoteOS = peerMatch?.os || "windows";
 
     const customTurn = hostState?.config.custom_turn_url
       ? {
@@ -305,6 +308,9 @@ export default function App() {
       onStateChange: (msg) => {
         updateTab((t) => ({ ...t, statusText: msg }));
       },
+      onClipboard: (text) => {
+        void writeLocalClipboard(text);
+      },
       onError: (err) => {
         updateTab((t) => ({
           ...t,
@@ -326,6 +332,7 @@ export default function App() {
       id: tabId,
       roomId: formattedRoom,
       label,
+      remoteOS,
       params: { ...params, accessKey: resolvedKey },
       session: sess,
       stream: null,
@@ -429,6 +436,7 @@ export default function App() {
           hasTabBar={hasTabs}
           roomId={tab.roomId}
           label={tab.label}
+          remoteOS={tab.remoteOS}
           stream={tab.stream}
           session={tab.session}
           stats={tab.stats}

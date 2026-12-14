@@ -17,6 +17,7 @@ import (
 	"github.com/panehop/panehop/internal/agent"
 	"github.com/panehop/panehop/internal/autostart"
 	"github.com/panehop/panehop/internal/capture"
+	"github.com/panehop/panehop/internal/clipboard"
 	"github.com/panehop/panehop/internal/config"
 	"github.com/panehop/panehop/internal/ice"
 	"github.com/panehop/panehop/internal/input"
@@ -28,7 +29,7 @@ import (
 )
 
 // AppVersion is the current PaneHop desktop application version shown in the UI.
-var AppVersion = "0.6.5"
+var AppVersion = "0.6.6"
 
 // HostState is returned to the Wails desktop frontend.
 type HostState struct {
@@ -445,6 +446,16 @@ func (a *App) OpenPrivacySettings(kind string) error {
 // CheckPermissions queries current OS capture and input permissions.
 func (a *App) CheckPermissions() input.PermissionStatus {
 	return input.CheckPermissions()
+}
+
+// ReadClipboard reads plain text from the local OS clipboard for seamless cross-device sync.
+func (a *App) ReadClipboard() (string, error) {
+	return clipboard.ReadText()
+}
+
+// WriteClipboard writes plain text received from a remote host into the local OS clipboard.
+func (a *App) WriteClipboard(text string) error {
+	return clipboard.WriteText(text)
 }
 
 func detectLANIP() string {

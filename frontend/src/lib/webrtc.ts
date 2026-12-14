@@ -19,6 +19,7 @@ export interface ConnectOptions {
   onStream: (stream: MediaStream) => void;
   onStats: (stats: StreamStats) => void;
   onStateChange: (state: string) => void;
+  onClipboard?: (text: string) => void;
   onError: (err: string) => void;
   onClosed: () => void;
 }
@@ -346,6 +347,16 @@ export class RemoteSession {
       this.dc.onopen = () => {
         this.requestKeyframe();
       };
+      this.dc.onmessage = (msgEv) => {
+        try {
+          const parsed = JSON.parse(String(msgEv.data)) as { t?: string; text?: string };
+          if (parsed.t === "clipboard_set" && typeof parsed.text === "string" && parsed.text.length > 0) {
+            this.opts.onClipboard?.(parsed.text);
+          }
+        } catch {
+          // Ignore malformed control packets
+        }
+      };
     };
 
     pc.onicecandidate = (ev) => {
@@ -532,6 +543,11 @@ export class RemoteSession {
 
   requestKeyframe() {
     this.sendControl({ t: "request_keyframe" });
+  }
+
+  sendClipboard(text: string) {
+    if (!text) return;
+    this.sendControl({ t: "clipboard_set", text });
   }
 
   private startStatsLoop() {

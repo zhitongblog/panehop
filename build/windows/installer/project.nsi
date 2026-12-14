@@ -52,9 +52,9 @@ Section
 
     !insertmacro wails.webview2runtime
 
-    ; Stop any existing PaneHopAgent service / GUI instance so upgrades overwrite cleanly
-    nsExec::ExecToLog 'sc stop PaneHopAgent'
-    nsExec::ExecToLog 'taskkill /F /IM ${PRODUCT_EXECUTABLE}'
+    ; Silently stop any existing PaneHopAgent service / GUI instance so upgrades overwrite cleanly
+    nsExec::Exec 'sc stop PaneHopAgent'
+    nsExec::Exec 'taskkill /F /IM ${PRODUCT_EXECUTABLE}'
     Sleep 800
 
     SetOutPath $INSTDIR

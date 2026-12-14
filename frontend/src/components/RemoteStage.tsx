@@ -1,13 +1,26 @@
 import React, { useEffect, useRef, useState } from "react";
+import { readLocalClipboard } from "../lib/bridge";
 import { mapVideoCoordinates } from "../lib/input";
 import type { RemoteSession, StreamStats } from "../lib/webrtc";
 import { StatsHUD, type QualityPreset } from "./StatsHUD";
+
+const MAC_TO_WIN_CMD_CODES = new Set([
+  "KeyC",
+  "KeyV",
+  "KeyX",
+  "KeyA",
+  "KeyZ",
+  "KeyY",
+  "KeyS",
+  "KeyF",
+]);
 
 interface Props {
   active: boolean;
   hasTabBar?: boolean;
   roomId: string;
   label?: string;
+  remoteOS?: "windows" | "macos" | "linux";
   stream: MediaStream | null;
   session: RemoteSession;
   stats: StreamStats;
@@ -22,6 +35,7 @@ export const RemoteStage: React.FC<Props> = ({
   hasTabBar = false,
   roomId,
   label,
+  remoteOS = "windows",
   stream,
   session,
   stats,
@@ -34,6 +48,8 @@ export const RemoteStage: React.FC<Props> = ({
   const videoRef = useRef<HTMLVideoElement>(null);
   const lastMoveTs = useRef(0);
   const pressedCodesRef = useRef<Set<string>>(new Set());
+  const lastSyncedClipRef = useRef("");
+  const isLocalMac = /mac/i.test(navigator.platform || navigator.userAgent);
   const [videoReady, setVideoReady] = useState(false);
   const [privacyScreen, setPrivacyScreen] = useState(false);
   const [matchResolution, setMatchResolution] = useState(false);
@@ -70,9 +86,65 @@ export const RemoteStage: React.FC<Props> = ({
       session.sendControl({ t: "release_keys" });
     };
 
+    const syncLocalToRemote = async (force = false) => {
+      const text = await readLocalClipboard();
+      if (!text) return;
+      if (!force && text === lastSyncedClipRef.current) return;
+      lastSyncedClipRef.current = text;
+      session.sendClipboard(text);
+    };
+
+    void syncLocalToRemote(false);
+
+    const onFocus = () => {
+      void syncLocalToRemote(false);
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229 || !e.code) return;
       e.preventDefault();
+
+      // Mac viewer controlling Windows host: map Cmd+C/V/X/A/Z/Y/S/F -> Ctrl+...
+      if (isLocalMac && remoteOS === "windows" && e.metaKey && !e.ctrlKey && MAC_TO_WIN_CMD_CODES.has(e.code)) {
+        const code = e.code;
+        const key = e.key;
+        const sendMapped = () => {
+          if (pressedCodesRef.current.has("MetaLeft")) {
+            session.sendControl({ t: "key_up", code: "MetaLeft" });
+            pressedCodesRef.current.delete("MetaLeft");
+          }
+          if (pressedCodesRef.current.has("MetaRight")) {
+            session.sendControl({ t: "key_up", code: "MetaRight" });
+            pressedCodesRef.current.delete("MetaRight");
+          }
+          session.sendControl({ t: "key_down", code: "ControlLeft", key: "Control" });
+          session.sendControl({ t: "key_down", code, key });
+          session.sendControl({ t: "key_up", code, key });
+          session.sendControl({ t: "key_up", code: "ControlLeft", key: "Control" });
+        };
+        if (code === "KeyV") {
+          void syncLocalToRemote(true).then(() => {
+            window.setTimeout(sendMapped, 40);
+          });
+        } else {
+          sendMapped();
+        }
+        return;
+      }
+
+      // Before native Ctrl+V or Cmd+V paste, push local clipboard to remote host first.
+      if (e.code === "KeyV" && (e.ctrlKey || e.metaKey)) {
+        const code = e.code;
+        const key = e.key;
+        void syncLocalToRemote(true).then(() => {
+          window.setTimeout(() => {
+            pressedCodesRef.current.add(code);
+            session.sendControl({ t: "key_down", code, key });
+          }, 40);
+        });
+        return;
+      }
+
       pressedCodesRef.current.add(e.code);
       session.sendControl({ t: "key_down", code: e.code, key: e.key });
     };
@@ -83,21 +155,27 @@ export const RemoteStage: React.FC<Props> = ({
       session.sendControl({ t: "key_up", code: e.code, key: e.key });
     };
     const onVisibilityChange = () => {
-      if (document.hidden) releaseAllKeys();
+      if (document.hidden) {
+        releaseAllKeys();
+      } else {
+        void syncLocalToRemote(false);
+      }
     };
 
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("focus", onFocus);
     window.addEventListener("blur", releaseAllKeys);
     document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("focus", onFocus);
       window.removeEventListener("blur", releaseAllKeys);
       document.removeEventListener("visibilitychange", onVisibilityChange);
       releaseAllKeys();
     };
-  }, [active, errorText, session]);
+  }, [active, errorText, session, remoteOS, isLocalMac]);
 
   const handleMouseMove = (e: React.MouseEvent<HTMLVideoElement>) => {
     const now = performance.now();

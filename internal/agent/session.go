@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/panehop/panehop/internal/clipboard"
 	"github.com/panehop/panehop/internal/input"
 	"github.com/panehop/panehop/internal/protocol"
 	"github.com/panehop/panehop/internal/screen"
@@ -55,6 +56,8 @@ type viewerSession struct {
 	closed     bool
 	remoteDesc bool
 	pendingICE []webrtc.ICECandidateInit
+	lastClip   string
+	clipStop   chan struct{}
 }
 
 func newViewerSession(
@@ -135,11 +138,15 @@ func newViewerSession(
 		pc:         pc,
 		videoTrack: videoTrack,
 		controlDC:  dc,
+		clipStop:   make(chan struct{}),
 	}
 
 	dc.OnOpen(func() {
 		if onKeyframe != nil {
 			onKeyframe()
+		}
+		if !readOnly {
+			go vs.watchHostClipboard()
 		}
 	})
 
@@ -174,6 +181,13 @@ func newViewerSession(
 		case protocol.ControlReleaseKeys:
 			if !readOnly && injector != nil {
 				input.ReleaseAll(injector)
+			}
+		case protocol.ControlClipboardSet:
+			if !readOnly && ctrl.Text != "" {
+				vs.mu.Lock()
+				vs.lastClip = ctrl.Text
+				vs.mu.Unlock()
+				_ = clipboard.WriteText(ctrl.Text)
 			}
 		default:
 			if !readOnly && injector != nil {
@@ -299,6 +313,46 @@ func (vs *viewerSession) IsConnected() bool {
 	return vs.pc.ConnectionState() == webrtc.PeerConnectionStateConnected
 }
 
+func (vs *viewerSession) watchHostClipboard() {
+	if initText, err := clipboard.ReadText(); err == nil {
+		vs.mu.Lock()
+		vs.lastClip = initText
+		vs.mu.Unlock()
+	}
+
+	ticker := time.NewTicker(600 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-vs.clipStop:
+			return
+		case <-ticker.C:
+			text, err := clipboard.ReadText()
+			if err != nil || text == "" {
+				continue
+			}
+			vs.mu.Lock()
+			if vs.closed {
+				vs.mu.Unlock()
+				return
+			}
+			if text == vs.lastClip {
+				vs.mu.Unlock()
+				continue
+			}
+			vs.lastClip = text
+			vs.mu.Unlock()
+
+			msg, _ := json.Marshal(protocol.ControlMessage{
+				Type: protocol.ControlClipboardSet,
+				Text: text,
+			})
+			_ = vs.controlDC.SendText(string(msg))
+		}
+	}
+}
+
 func (vs *viewerSession) Close() {
 	vs.mu.Lock()
 	if vs.closed {
@@ -306,6 +360,9 @@ func (vs *viewerSession) Close() {
 		return
 	}
 	vs.closed = true
+	if vs.clipStop != nil {
+		close(vs.clipStop)
+	}
 	vs.mu.Unlock()
 	_ = vs.pc.Close()
 }

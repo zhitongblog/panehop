@@ -40,7 +40,7 @@ export interface PermissionStatus {
   platform: string;
 }
 
-export const APP_VERSION = "0.6.5";
+export const APP_VERSION = "0.6.6";
 
 export interface HostState {
   version?: string;
@@ -68,6 +68,8 @@ interface WailsAppAPI {
   CheckPermissions(): Promise<PermissionStatus>;
   InstallSystemService(): Promise<HostState>;
   UninstallSystemService(): Promise<HostState>;
+  ReadClipboard(): Promise<string>;
+  WriteClipboard(text: string): Promise<void>;
 }
 
 declare global {
@@ -86,6 +88,40 @@ export function isDesktopApp(): boolean {
 
 export function desktopAPI(): WailsAppAPI | null {
   return window.go?.main?.App ?? null;
+}
+
+export async function readLocalClipboard(): Promise<string> {
+  const api = desktopAPI();
+  if (api?.ReadClipboard) {
+    try {
+      return (await api.ReadClipboard()) || "";
+    } catch {
+      return "";
+    }
+  }
+  try {
+    return (await navigator.clipboard.readText()) || "";
+  } catch {
+    return "";
+  }
+}
+
+export async function writeLocalClipboard(text: string): Promise<void> {
+  if (!text) return;
+  const api = desktopAPI();
+  if (api?.WriteClipboard) {
+    try {
+      await api.WriteClipboard(text);
+      return;
+    } catch {
+      // Fallback to browser API
+    }
+  }
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    // Ignore restricted clipboard contexts
+  }
 }
 
 export function defaultBrowserSignalingURL(): string {
