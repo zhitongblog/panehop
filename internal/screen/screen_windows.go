@@ -68,6 +68,7 @@ const (
 	dmFieldsPelsWidth   = 0x00080000
 	dmFieldsPelsHeight  = 0x00100000
 	dmFieldsFrequency   = 0x00400000
+	cdsFullscreen       = 0x00000004
 	dispChangeSuccess   = 0
 )
 
@@ -106,8 +107,8 @@ type devModeW struct {
 }
 
 var (
-	resMu       sync.Mutex
-	origDevMode *devModeW
+	resMu             sync.Mutex
+	resolutionChanged bool
 )
 
 type wndClassExW struct {
@@ -265,6 +266,10 @@ func platformMatchResolution(width, height int) (int, int, bool, error) {
 		if m.dmBitsPerPel != 0 && m.dmBitsPerPel < 32 {
 			continue
 		}
+		// Never switch into rotated (portrait/inverted) modes.
+		if m.dmDisplayOrient != cur.dmDisplayOrient {
+			continue
+		}
 		rawModes = append(rawModes, m)
 		candidates = append(candidates, DisplayMode{
 			Width:   int(m.dmPelsWidth),
@@ -282,37 +287,30 @@ func platformMatchResolution(width, height int) (int, int, bool, error) {
 		return int(chosen.dmPelsWidth), int(chosen.dmPelsHeight), false, nil
 	}
 
-	if origDevMode == nil {
-		saved := cur
-		origDevMode = &saved
-	}
-
 	chosen.dmFields = dmFieldsPelsWidth | dmFieldsPelsHeight
 	if chosen.dmDisplayFrequency > 0 {
 		chosen.dmFields |= dmFieldsFrequency
 	}
-	rc, _, _ := procChangeDisplaySettingsW.Call(uintptr(unsafe.Pointer(&chosen)), 0)
+	// Use CDS_FULLSCREEN so the display change is temporary and never corrupts Windows registry settings.
+	rc, _, _ := procChangeDisplaySettingsW.Call(uintptr(unsafe.Pointer(&chosen)), uintptr(cdsFullscreen))
 	if int32(rc) != dispChangeSuccess {
 		return 0, 0, false, fmt.Errorf("ChangeDisplaySettingsW failed (code %d)", int32(rc))
 	}
+	resolutionChanged = true
 	return int(chosen.dmPelsWidth), int(chosen.dmPelsHeight), true, nil
 }
 
 func platformRestoreResolution() (bool, error) {
 	resMu.Lock()
 	defer resMu.Unlock()
-	if origDevMode == nil {
+	if !resolutionChanged {
 		return false, nil
 	}
-	saved := *origDevMode
-	origDevMode = nil
-	saved.dmFields = dmFieldsPelsWidth | dmFieldsPelsHeight
-	if saved.dmDisplayFrequency > 0 {
-		saved.dmFields |= dmFieldsFrequency
-	}
-	rc, _, _ := procChangeDisplaySettingsW.Call(uintptr(unsafe.Pointer(&saved)), 0)
+	resolutionChanged = false
+	// Passing NULL restores the exact native display settings stored in the Windows registry.
+	rc, _, _ := procChangeDisplaySettingsW.Call(0, 0)
 	if int32(rc) != dispChangeSuccess {
-		return false, fmt.Errorf("ChangeDisplaySettingsW restore failed (code %d)", int32(rc))
+		return false, fmt.Errorf("ChangeDisplaySettingsW(NULL) restore failed (code %d)", int32(rc))
 	}
 	return true, nil
 }

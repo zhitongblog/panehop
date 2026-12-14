@@ -174,8 +174,14 @@ export const RemoteStage: React.FC<Props> = ({
           const next = !matchResolution;
           setMatchResolution(next);
           if (next) {
-            const w = Math.round(window.screen.width || window.innerWidth);
-            const h = Math.round(window.screen.height || window.innerHeight);
+            const dpr = Math.min(window.devicePixelRatio || 1, 2);
+            let w = Math.round((window.screen.width || window.innerWidth) * dpr);
+            let h = Math.round((window.screen.height || window.innerHeight) * dpr);
+            if (w > 2560 || h > 1600) {
+              const scale = Math.min(2560 / w, 1600 / h);
+              w = Math.round(w * scale);
+              h = Math.round(h * scale);
+            }
             session.sendControl({ t: "set_resolution", w, h, restore: false });
           } else {
             session.sendControl({ t: "set_resolution", restore: true });
